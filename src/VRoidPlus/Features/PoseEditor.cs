@@ -140,15 +140,22 @@ namespace VRoidPlus
         public void LateUpdate()
         {
             if (!Loaded) return;
-            if (Avatar.Animator == null) { Unload(); Status = "Avatar was unloaded."; return; }
+            // While VRoid switches screens (editor <-> photo mode) the model is briefly gone. Keep the FBX loaded
+            // for the whole session and pick the model up again when it's back.
             var main = Avatar.Animator;
-            if (!Retarget.IsAttachedTo(main) && Time.unscaledTime >= _nextReattach)
+            if (main == null) return;
+            if (!Retarget.IsAttachedTo(main))
             {
-                _nextReattach = Time.unscaledTime + 0.5f;
-                // VRoid rebuilt the model (new skeleton): follow it straight away instead of losing the pose.
-                var rt = new Retargeter(Scene);
-                rt.Attach(main);
-                Retarget = rt;
+                if (Time.unscaledTime < _nextReattach) return;
+                _nextReattach = Time.unscaledTime + 0.25f;
+                // VRoid rebuilt or switched the model (new skeleton): follow it instead of losing the pose.
+                try
+                {
+                    var rt = new Retargeter(Scene);
+                    rt.Attach(main);
+                    Retarget = rt;
+                }
+                catch (Exception e) { Plugin.Logger.LogWarning("FBX re-attach: " + e.Message); return; }
             }
             Retarget.Apply(Take, Time0, Settings.Current.FbxApplyRootMotion, FreeHead, Settings.Current.FbxFreeFingers, Settings.Current.FbxMirror);
 
