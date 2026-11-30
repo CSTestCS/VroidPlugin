@@ -441,40 +441,74 @@ namespace VRoidPlus
 
             var part = smr.gameObject.name;
             var p = Copy.Vertices(mesh);
-            MeshState source = null;
-            foreach (var st in _states.Values)
-                if (IsSourceName(st.Model) && st.Part == part && st.Written != null && st.Original != null &&
-                    st.Original.Length == p.Length && st.Written.Length == p.Length)
-                { source = st; break; }
 
-            char result;
-            if (source != null && !Identical(source.Written, source.Original))
+            // Candidates: source meshes with the same vertex count, the same part name first. Compare only the
+            // vertices the sliders actually moved (a thigh squish moves a narrow band; sampling could miss it).
+            MeshState best = null; double bestO = 0, bestW = 0; bool bestByName = false; double bestScore = double.MaxValue;
+            bool unchangedMatch = false;
+            foreach (var st in _states.Values)
             {
-                double dO = 0, dW = 0;
-                int step = Math.Max(1, p.Length / 500);
-                for (int i = 0; i < p.Length; i += step) { dO += (p[i] - source.Original[i]).sqrMagnitude; dW += (p[i] - source.Written[i]).sqrMagnitude; }
-                if (dW < dO * 0.25)
+                if (!IsSourceName(st.Model) || st.Written == null || st.Original == null) continue;
+                if (st.Original.Length != p.Length || st.Written.Length != p.Length) continue;
+                var changed = ChangedIndices(st);
+                bool byName = st.Part == part;
+                if (changed.Length == 0)
                 {
-                    _states[id] = new MeshState { Mesh = mesh, Original = source.Original, Written = p, Key = source.Key, Model = modelName, Part = part };
+                    // Sliders don't change this part: if it's the same mesh, there is nothing to do.
+                    if (byName && MeanDistance(p, st.Original, null) < 1e-4) unchangedMatch = true;
+                    continue;
+                }
+                double dO = MeanDistance(p, st.Original, changed), dW = MeanDistance(p, st.Written, changed);
+                double score = Math.Min(dO, dW);
+                // A clear match: the mesh equals one of the two versions on the changed vertices.
+                if (score > 0.25 * Math.Max(dO, dW)) continue;
+                if (best == null || (byName && !bestByName) || (byName == bestByName && score < bestScore))
+                { best = st; bestO = dO; bestW = dW; bestScore = score; bestByName = byName; }
+            }
+
+            if (best != null)
+            {
+                if (bestW < bestO)
+                {
+                    // Already has the slider shape: take over the source's original instead of reshaping again.
+                    _states[id] = new MeshState { Mesh = mesh, Original = best.Original, Written = p, Key = best.Key, Model = modelName, Part = part };
                     CopiesSkipped++;
                     counts[0]++; counts[3]++;
-                    _decision[id] = 'F';      // follows slider changes from now on
-                    return 'F';
+                    return _decision[id] = 'F';      // follows slider changes from now on
                 }
-                if (dO < dW * 0.25) { counts[1]++; counts[4]++; return _decision[id] = 'F'; }
+                counts[1]++; counts[4]++;
+                return _decision[id] = 'F';           // fresh: reshape it
             }
-            else if (source != null)
-            {
-                // The source part isn't changed by the sliders: nothing to tell apart, and nothing to do.
-                counts[1]++;
-                return _decision[id] = 'F';
-            }
+            if (unchangedMatch) { counts[1]++; return _decision[id] = 'F'; }
+
             // Can't tell from this mesh: go with what this model's other meshes clearly showed.
-            if (counts[3] + counts[4] >= 3) result = counts[4] > counts[3] ? 'F' : 'L';
+            char result;
+            if (counts[3] + counts[4] >= 1) result = counts[4] > counts[3] ? 'F' : 'L';
             else if (modelName == "PhotoBoothModel") result = 'F';
             else return 'L';                  // not decided yet: look again on the next pass
             counts[result == 'F' ? 1 : 2]++;
             return _decision[id] = result;
+        }
+
+        private readonly Dictionary<Vector3[], int[]> _changedCache = new();
+
+        /// <summary>Indices of the vertices a source mesh's sliders moved (cached per written result).</summary>
+        private int[] ChangedIndices(MeshState st)
+        {
+            if (_changedCache.TryGetValue(st.Written, out var c)) return c;
+            var list = new List<int>();
+            for (int i = 0; i < st.Original.Length && i < st.Written.Length; i++)
+                if ((st.Written[i] - st.Original[i]).sqrMagnitude > 1e-12f) list.Add(i);
+            if (_changedCache.Count > 2000) _changedCache.Clear();
+            return _changedCache[st.Written] = list.ToArray();
+        }
+
+        private static double MeanDistance(Vector3[] a, Vector3[] b, int[] indices)
+        {
+            double sum = 0; int n = 0;
+            if (indices != null) { foreach (var i in indices) { sum += (a[i] - b[i]).magnitude; n++; } }
+            else { int step = Math.Max(1, a.Length / 500); for (int i = 0; i < a.Length; i += step) { sum += (a[i] - b[i]).magnitude; n++; } }
+            return n > 0 ? sum / n : 0;
         }
 
         private void Process(SkinnedMeshRenderer smr, Mesh mesh, string key, Rig rig)
