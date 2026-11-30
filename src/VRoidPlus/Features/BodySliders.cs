@@ -1055,29 +1055,40 @@ namespace VRoidPlus
             var path = VRoidApi.Get(model, "path") as string;
             if (string.IsNullOrEmpty(path)) path = null;
 
-            // The character is identified by its .vroid file: VRoid swaps its internal model object when switching
-            // screens (editor <-> photo mode), which must not throw away unsaved changes.
+            // The character is identified by its .vroid file. VRoid swaps its internal model object when switching
+            // screens, and photo mode / export may work on a temporary copy (or have no path) - none of that means a
+            // different character, so it must not replace the working settings.
             bool engineChanged = !Equals(engineId, _engine);
             bool firstModel = _engine == null;
             _engine = engineId;
 
+            if (path != _lastSeenPath)
+            {
+                Plugin.Logger.LogInfo($"ModelFile: VRoid file path '{_lastSeenPath ?? "(none)"}' -> '{path ?? "(none)"}'{(engineChanged ? " (new model object)" : "")}{(IsTransient(path) ? " [temporary, ignored]" : "")}");
+                _lastSeenPath = path;
+            }
+
+            if (IsTransient(path))
+            {
+                if (firstModel) { Path = null; _savedJson = Snapshot(); }
+                return;   // keep everything as it is
+            }
+
             if (firstModel || path != Path)
             {
                 var previousPath = Path;
-                bool hasStored = path != null && System.IO.File.Exists(StorePath(path));
+                bool hasStored = System.IO.File.Exists(StorePath(path));
                 var mtime = MTime(path);
                 bool justWritten = mtime != DateTime.MinValue && (DateTime.UtcNow - mtime).TotalSeconds < 15;
-                bool saveAs = !firstModel && path != null &&
-                              (!engineChanged || (!hasStored && justWritten && HasUnsavedChanges));
+                // Save As / first save of a new character: the same character now lives in this file.
+                bool saveAs = !firstModel && (!engineChanged || previousPath == null && justWritten || (!hasStored && justWritten && HasUnsavedChanges));
                 Path = path;
                 _mtime = mtime;
                 if (saveAs)
                 {
-                    // Save As: the same character now lives in a new file; keep its settings with it.
                     Persist();
                     return;
                 }
-                if (!firstModel && path == null && previousPath == null) return;   // still the same unsaved character
                 Values = new Dictionary<string, float>();
                 HairAnchors = new List<AnchorRule>();
                 AccessoryAnchors = new List<AnchorRule>();
@@ -1091,15 +1102,43 @@ namespace VRoidPlus
                     ClothPhysics = data.ClothPhysics ?? new List<ClothPhysicsRule>();
                 }
                 _savedJson = Snapshot();
+                Plugin.Logger.LogInfo($"ModelFile: loaded settings for {System.IO.Path.GetFileName(path)} ({(hasStored ? "saved settings found" : "none saved yet")})");
                 Loaded?.Invoke();
                 return;
             }
 
-            if (path != null)
+            var m = MTime(path);
+            if (m > _mtime) { _mtime = m; Persist(); }   // VRoid wrote the file: the user saved
+        }
+
+        private string _lastSeenPath;
+        private static string _tempDirName;
+
+        /// <summary>No path, or one of VRoid's temporary working copies (photo mode, export): not a different character.</summary>
+        private static bool IsTransient(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return true;
+            if (_tempDirName == null)
             {
-                var m = MTime(path);
-                if (m > _mtime) { _mtime = m; Persist(); }   // VRoid wrote the file: the user saved
+                _tempDirName = "";
+                try
+                {
+                    var t = ReflectionPath.FindType("VRoid.Studio.Engine.Model");
+                    _tempDirName = t?.GetProperty("VRoidFileTemporaryDirName", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)?.GetValue(null) as string ?? "";
+                }
+                catch { }
             }
+            if (_tempDirName.Length > 0 && path.IndexOf(_tempDirName, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            try
+            {
+                var full = System.IO.Path.GetFullPath(path);
+                var tmp = System.IO.Path.GetFullPath(System.IO.Path.GetTempPath());
+                if (full.StartsWith(tmp, StringComparison.OrdinalIgnoreCase)) return true;
+                var cache = typeof(Application).GetProperty("temporaryCachePath")?.GetValue(null) as string;
+                if (!string.IsNullOrEmpty(cache) && full.StartsWith(System.IO.Path.GetFullPath(cache), StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            catch { }
+            return false;
         }
 
         private void Persist()
