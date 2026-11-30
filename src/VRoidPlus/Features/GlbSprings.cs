@@ -58,8 +58,9 @@ namespace VRoidPlus
                 if (s?["joints"] is JsonArray js) foreach (var j in js) if (j?["node"] != null) inSpring.Add((int)j["node"]);
 
             // VRoid's skirt spring is the template (settings + colliders); any spring if there's no skirt.
-            var template = springs.OfType<JsonObject>().FirstOrDefault(s => ((string)s["name"] ?? "").IndexOf("Skirt", StringComparison.OrdinalIgnoreCase) >= 0)
-                        ?? springs.OfType<JsonObject>().FirstOrDefault();
+            var template = springs.OfType<JsonObject>()
+                .OrderByDescending(s => TemplateScore((string)s["name"], (s["joints"] as JsonArray)?.Select(j => j?["node"] is JsonNode n ? (int)n : -1), names, s["colliderGroups"] is JsonArray cg && cg.Count > 0))
+                .FirstOrDefault();
             var tJoint = (template?["joints"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault();
 
             var ours = new HashSet<int>();
@@ -124,8 +125,9 @@ namespace VRoidPlus
             foreach (var g in groups.OfType<JsonObject>())
                 if (g["bones"] is JsonArray bs) foreach (var b in bs) if (b != null) Cover((int)b);
 
-            var template = groups.OfType<JsonObject>().FirstOrDefault(g => g["bones"] is JsonArray bs && bs.Any(b => b != null && (int)b < names.Length && names[(int)b].Contains("Skirt")))
-                        ?? groups.OfType<JsonObject>().FirstOrDefault();
+            var template = groups.OfType<JsonObject>()
+                .OrderByDescending(g => TemplateScore((string)g["comment"], (g["bones"] as JsonArray)?.Select(b => b != null ? (int)b : -1), names, g["colliderGroups"] is JsonArray cg && cg.Count > 0))
+                .FirstOrDefault();
             var roots = new JsonArray();
             int count = 0;
             for (int i = 0; i < names.Length; i++)
@@ -149,6 +151,25 @@ namespace VRoidPlus
             groups.Add(group);
             info = $"added {count} chains to the VRM 0.x physics (template: {(template?["comment"] ?? "none")})";
             return Rebuild(glb, jsonLen, root);
+        }
+
+        private static readonly Regex VRoidSkirtBone = new(@"(^|transferable_)J_Sec_[LRC]_Skirt", RegexOptions.Compiled);
+
+        /// <summary>
+        /// How well a spring/bone group suits as the template for the plugin's chains: VRoid's own skirt physics
+        /// (settings and body colliders). Not a coat's "CoatSkirt" bones, which VRoid gives no colliders and no
+        /// drag - copied onto a whole skirt ring, those make it swing wildly through the body.
+        /// </summary>
+        private static int TemplateScore(string label, IEnumerable<int> nodes, string[] names, bool hasColliders)
+        {
+            label ??= "";
+            if (label == "VRoidPlus clothing") return -1000;
+            int score = 0;
+            if (string.Equals(label, "Skirt", StringComparison.OrdinalIgnoreCase)) score += 100;
+            else if (label.IndexOf("Skirt", StringComparison.OrdinalIgnoreCase) >= 0) score += 5;
+            if (nodes != null && nodes.Any(n => n >= 0 && n < names.Length && VRoidSkirtBone.IsMatch(names[n]))) score += 50;
+            if (hasColliders) score += 20;
+            return score;
         }
 
         private static byte[] Rebuild(byte[] glb, int jsonLen, JsonObject root)
