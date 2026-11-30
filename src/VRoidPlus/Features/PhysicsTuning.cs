@@ -176,7 +176,7 @@ namespace VRoidPlus
             bool Has(params string[] words) => words.Any(wd => all.IndexOf(wd, StringComparison.OrdinalIgnoreCase) >= 0);
             if (Has("Hair")) return "hair";
             if (Has("Bust", "Breast")) return "bust";
-            if (Has("Skirt", "Dress", "Onepiece", "Coat", "Cape", "Robe")) return "skirt";
+            if (Has("Skirt", "Dress", "Onepiece", "Coat", "Cape", "Robe", "Hem")) return "skirt";
             return "other";
         }
     }

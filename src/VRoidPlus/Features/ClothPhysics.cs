@@ -49,6 +49,8 @@ namespace VRoidPlus
         }
 
         private readonly Dictionary<int, Built> _built = new();
+        /// <summary>Spring holder objects this feature made (excluded when looking for VRoid's own springs).</summary>
+        private readonly HashSet<int> _ownSprings = new();
         private float _next;
 
         private static readonly string[] NotClothing = { "Body", "Face", "Head", "Hand", "Foot", "Ear", "EyeExtra", "BaseHair" };
@@ -117,7 +119,7 @@ namespace VRoidPlus
             {
                 if (animator == null) continue;
                 // Only models whose physics VRoid is running (photo mode).
-                var modelSprings = springs.Where(c => c != null && c.transform.IsChildOf(animator.transform) && !c.gameObject.name.StartsWith("VRoidPlus")).ToList();
+                var modelSprings = springs.Where(c => c != null && c.transform.IsChildOf(animator.transform) && !_ownSprings.Contains(c.gameObject.GetInstanceID())).ToList();
                 if (modelSprings.Count == 0) continue;
 
                 foreach (var smr in animator.GetComponentsInChildren<SkinnedMeshRenderer>(true))
@@ -279,7 +281,35 @@ namespace VRoidPlus
             // Create the chains under the parent bone; joint frames share the parent's orientation, so a joint's
             // bind pose is the parent's bind pose moved to the joint.
             var built = new Built { Smr = smr, Mesh = mesh, Signature = rule.Signature, OrigBones = bones, OrigBind = bind, OrigWeights = weights };
-            var kindName = rule.Kind == "hanging" ? "Tie" : rule.Kind == "hem" ? "HemSkirt" : "Skirt";
+            // Names follow VRoid's physics bones (e.g. "<item>.transferable_J_Sec_R_SkirtSide1", "..._end"), so
+            // apps that look for VRoid's physics bones recognise them in exported VRMs.
+            var part = rule.Kind == "hanging" ? "Tie" : rule.Kind == "hem" ? "TopsHem" : "Skirt";
+            var prefix = ItemPrefix(bones);
+            var chainNames = new string[N];
+            var used = new Dictionary<string, int>();
+            for (int k = 0; k < N; k++)
+            {
+                var (side, dir) = N == 1 ? ("C", "") : SideAndDirection((float)(2 * Math.PI * k / N));
+                var baseName = $"J_Sec_{side}_{part}{dir}";
+                used[baseName] = used.TryGetValue(baseName, out var c) ? c + 1 : 1;
+                chainNames[k] = baseName;
+            }
+            var counter = new Dictionary<string, int>();
+            for (int k = 0; k < N; k++)
+            {
+                var b = chainNames[k];
+                if (used[b] > 1) { counter[b] = counter.TryGetValue(b, out var c) ? c + 1 : 1; chainNames[k] = b + counter[b]; }
+            }
+            // Names already used on this character, so no new bone repeats one of VRoid's.
+            var taken = new HashSet<string>();
+            foreach (var t in animator.GetComponentsInChildren<Transform>(true)) if (t != null) taken.Add(t.name);
+            string Unique(string n)
+            {
+                var candidate = n; int i = 2;
+                while (taken.Contains(candidate)) candidate = $"{n}_{i++}";
+                taken.Add(candidate);
+                return candidate;
+            }
             var newBones = new List<Transform>(bones);
             var newBind = new List<Matrix4x4>(bind);
             var roots = new List<Transform>();
@@ -291,7 +321,7 @@ namespace VRoidPlus
                 for (int j = 0; j < J; j++)
                 {
                     var go = new GameObject();
-                    go.name = $"VRoidPlus_{kindName}_{name}_{k}_{j}";
+                    go.name = Unique($"{prefix}{chainNames[k]}{(chainNames[k].Length > 0 && char.IsDigit(chainNames[k][chainNames[k].Length - 1]) ? "_" : "")}{j + 1}");
                     var t = go.transform;
                     t.SetParent(prev, false);
                     t.localPosition = pos[k, j] - prevPos;
@@ -302,6 +332,13 @@ namespace VRoidPlus
                     newBind.Add(UnityReflect.Translation(-pos[k, j]) * pBind);
                     prev = t; prevPos = pos[k, j];
                 }
+                // VRoid ends every physics chain with an unweighted "_end" tip bone.
+                var tip = new GameObject();
+                tip.name = Unique(prev.name + "_end");
+                tip.transform.SetParent(prev, false);
+                var lastSeg = J >= 2 ? pos[k, J - 1] - pos[k, J - 2] : -up * 0.03f;
+                tip.transform.localPosition = lastSeg;
+                tip.transform.localRotation = Quaternion.identity;
             }
 
             // Re-weight the moving part: between the two nearest chains around the item and the two nearest joints
@@ -339,7 +376,8 @@ namespace VRoidPlus
             var template = modelSprings.FirstOrDefault(c => SpringRootNames(c).IndexOf("Skirt", StringComparison.OrdinalIgnoreCase) >= 0) ?? modelSprings[0];
             var tw = Compat.CastTo(template, springType);
             var holder = new GameObject();
-            holder.name = $"VRoidPlus_Spring_{kindName}_{name}";
+            holder.name = $"secondary_{prefix}{part}";
+            _ownSprings.Add(holder.GetInstanceID());
             holder.transform.SetParent(animator.transform, false);
             built.Created.Add(holder);
             var spring = UnityReflect.AddComponent(holder, springType);
@@ -355,6 +393,31 @@ namespace VRoidPlus
 
             Status[name] = $"{N} chain{(N == 1 ? "" : "s")} x {J} joints, {moved} vertices moving";
             return built;
+        }
+
+        /// <summary>
+        /// The item-id prefix VRoid gives every bone of an item ("&lt;itemId&gt;.transferable_"), taken from the
+        /// mesh's existing bones, so the new bones look exactly like VRoid's own in exported VRMs.
+        /// </summary>
+        private static string ItemPrefix(Transform[] bones)
+        {
+            const string marker = ".transferable_";
+            foreach (var b in bones)
+            {
+                if (b == null) continue;
+                var i = b.name.IndexOf(marker, StringComparison.Ordinal);
+                if (i > 0) return b.name.Substring(0, i + marker.Length);
+            }
+            return "";
+        }
+
+        /// <summary>VRoid-style side letter and direction word for a chain at an angle around the body (0 = front).</summary>
+        private static (string side, string dir) SideAndDirection(float angleRad)
+        {
+            var x = Math.Sin(angleRad); var z = Math.Cos(angleRad);
+            var side = x > 0.2 ? "R" : x < -0.2 ? "L" : "C";
+            var dir = z > 0.5 ? "Front" : z < -0.5 ? "Back" : "Side";
+            return (side, dir);
         }
 
         private static string SpringRootNames(Component spring)
