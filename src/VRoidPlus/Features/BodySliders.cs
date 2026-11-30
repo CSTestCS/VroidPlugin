@@ -186,6 +186,8 @@ namespace VRoidPlus
             public Vector3[] Written;
             public string Key; // the slider values Written was made with
             public string Model, Part;     // e.g. "PreviewModelOrigin", "Body" (to match photo mode's copy)
+            public Matrix4x4 ToRoot;       // source meshes: mesh space -> model root space
+            public bool HasToRoot;
             public BoneWeight[] Weights;   // cached: read once per original mesh
             public Matrix4x4[] Bind;
             public readonly Queue<float> Overwrites = new();
@@ -355,7 +357,14 @@ namespace VRoidPlus
                     var modelName = animator.gameObject.name;
                     if (kind == ModelKind.Compare && Decide(smr, mesh, modelName) == 'L') continue;
                     Process(smr, mesh, key, rig);
-                    if (_states.TryGetValue(mesh.GetInstanceID(), out var done) && done.Model == null) { done.Model = modelName; done.Part = smr.gameObject.name; }
+                    if (_states.TryGetValue(mesh.GetInstanceID(), out var done))
+                    {
+                        if (done.Model == null) { done.Model = modelName; done.Part = smr.gameObject.name; }
+                        if (kind == ModelKind.Source && !done.HasToRoot)
+                        {
+                            try { done.ToRoot = ToRootOf(smr.transform, animator.transform); done.HasToRoot = true; } catch { }
+                        }
+                    }
 
                     if (_clock.Elapsed.TotalMilliseconds > FrameBudgetMs) { outOfTime = true; BudgetHits++; }
                 }
@@ -385,6 +394,8 @@ namespace VRoidPlus
             var key = Key();
             var sources = _states.Values.Where(st => IsSourceName(st.Model) && st.Original != null && st.Written != null && st.Original.Length == st.Written.Length).ToList();
             int reshaped = 0, had = 0, untouched = 0, unknown = 0;
+            string lastMatch = "";
+            var matches = new List<string>();
             foreach (var smr in root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
             {
                 var mesh = smr != null ? smr.sharedMesh : null;
@@ -408,8 +419,12 @@ namespace VRoidPlus
                     // (normalising the model for export). Compare the shape itself, which moving or rotating
                     // doesn't change: distances from the moved vertices to nearby unmoved ones.
                     var verdict = CompareShape(verts, sources, smr.gameObject.name);
+                    // Merged for export (other vertex count and order): match vertices by position in the
+                    // model's own space instead.
+                    if (verdict == '?') verdict = CompareByPosition(smr, root.transform, verts, sources, out lastMatch);
+                    if (lastMatch.Length > 0) { matches.Add($"{smr.gameObject.name}: {lastMatch}"); lastMatch = ""; }
                     if (verdict == 'W') { had++; continue; }
-                    if (verdict != 'O') { unknown++; continue; }                // can't tell: don't risk doubling
+                    if (verdict == '?') unknown++;    // no sign of the shape anywhere: reshape (it's a fresh build)
                 }
                 var before = Applied;
                 var st0 = _states.TryGetValue(mesh.GetInstanceID(), out var s0) ? s0 : null;
@@ -419,7 +434,7 @@ namespace VRoidPlus
                 if (_states.TryGetValue(mesh.GetInstanceID(), out var done) && done.Model == null) { done.Model = root.name; done.Part = smr.gameObject.name; }
                 if (Applied != before) reshaped++; else untouched++;
             }
-            ExportInfo = $"{DateTime.Now:HH:mm:ss} export of '{root.name}': {reshaped} meshes reshaped, {had} already had the shape, {untouched} not affected, {unknown} couldn't be matched (left as they are)";
+            ExportInfo = $"{DateTime.Now:HH:mm:ss} export of '{root.name}': {reshaped} meshes reshaped, {had} already had the shape, {untouched} not affected ({unknown} of them unmatched){(matches.Count > 0 ? " [" + string.Join("; ", matches) + "]" : "")}";
             Plugin.Logger.LogInfo("Export: " + ExportInfo);
         }
 
@@ -472,6 +487,59 @@ namespace VRoidPlus
                 if (errO < 0.5 * errW) return 'O';
             }
             return '?';
+        }
+
+        private static Matrix4x4 ToRootOf(Transform t, Transform root) =>
+            (Matrix4x4)UnityReflect.Get(root, "worldToLocalMatrix") * (Matrix4x4)UnityReflect.Get(t, "localToWorldMatrix");
+
+        /// <summary>
+        /// For a mesh VRoid merged for export: put its vertices and the source meshes' moved vertices (both the
+        /// original and the reshaped positions) in their models' root space and count which ones are present.
+        /// 'W' it has the shape, 'O' it has the original positions, '?' no clear sign either way.
+        /// </summary>
+        private char CompareByPosition(SkinnedMeshRenderer smr, Transform root, Vector3[] verts, List<MeshState> sources, out string note)
+        {
+            note = "";
+            Matrix4x4 m;
+            try { m = ToRootOf(smr.transform, root); } catch { note = "no transform"; return '?'; }
+            const float cell = 0.002f, tol = 0.0002f;
+            var grid = new Dictionary<(int, int, int), List<Vector3>>();
+            (int, int, int) Cell(Vector3 p) => ((int)Math.Floor(p.x / cell), (int)Math.Floor(p.y / cell), (int)Math.Floor(p.z / cell));
+            foreach (var v in verts)
+            {
+                var p = m.MultiplyPoint3x4(v);
+                var c = Cell(p);
+                if (!grid.TryGetValue(c, out var l)) grid[c] = l = new List<Vector3>(2);
+                l.Add(p);
+            }
+            bool Near(Vector3 p)
+            {
+                var (cx, cy, cz) = Cell(p);
+                for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) for (int z = -1; z <= 1; z++)
+                    if (grid.TryGetValue((cx + x, cy + y, cz + z), out var l))
+                        foreach (var q in l) if ((q - p).sqrMagnitude < tol * tol) return true;
+                return false;
+            }
+            int hitW = 0, hitO = 0, tested = 0;
+            foreach (var st in sources)
+            {
+                if (!st.HasToRoot) continue;
+                var changed = ChangedIndices(st);
+                int step = Math.Max(1, changed.Length / 400);
+                for (int k = 0; k < changed.Length; k += step)
+                {
+                    int i = changed[k];
+                    var w = st.ToRoot.MultiplyPoint3x4(st.Written[i]); var o = st.ToRoot.MultiplyPoint3x4(st.Original[i]);
+                    if ((w - o).sqrMagnitude < 4 * tol * tol) continue;   // moved too little to tell apart
+                    tested++;
+                    if (Near(w)) hitW++;
+                    if (Near(o)) hitO++;
+                }
+            }
+            note = $"position match: {hitW} reshaped / {hitO} original of {tested}";
+            if (hitW >= 5 && hitW > 2 * hitO) return 'W';
+            if (hitO >= 5 && hitO > 2 * hitW) return 'O';
+            return hitW == 0 ? '?' : 'W';    // any sign of the shape: leave it rather than doubling
         }
 
         /// <summary>One model's skeleton: its humanoid bones and helpers to classify other bones.</summary>
