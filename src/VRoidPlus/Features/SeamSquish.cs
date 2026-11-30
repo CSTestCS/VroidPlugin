@@ -28,10 +28,14 @@ namespace VRoidPlus
         public void SetAmount(float v) { if (Mathf.Approximately(v, 0f)) File.Values.Remove("seam.amount"); else File.Values["seam.amount"] = v; Features.Body.MarkDirty(); }
         public void SetWidth(float v) { if (Mathf.Approximately(v, 0.3f)) File.Values.Remove("seam.width"); else File.Values["seam.width"] = v; Features.Body.MarkDirty(); }
 
-        public bool IsSelected(string mesh) => File.Values.ContainsKey("seam.sel." + mesh);
-        public void Select(string mesh, bool on)
+        /// <summary>Selected by the item's stable key (same in editor, photo mode and export), or by an old per-copy name.</summary>
+        public bool IsSelected(SkinnedMeshRenderer smr) =>
+            File.Values.ContainsKey("seam.sel." + ClothPhysics.KeyOf(smr)) || File.Values.ContainsKey("seam.sel." + smr.gameObject.name);
+        public void Select(SkinnedMeshRenderer smr, bool on)
         {
-            if (on) File.Values["seam.sel." + mesh] = 1f; else File.Values.Remove("seam.sel." + mesh);
+            File.Values.Remove("seam.sel." + smr.gameObject.name);
+            var key = "seam.sel." + ClothPhysics.KeyOf(smr);
+            if (on) File.Values[key] = 1f; else File.Values.Remove(key);
             Features.Body.MarkDirty();
         }
 
@@ -54,7 +58,7 @@ namespace VRoidPlus
             var sel = new HashSet<string>(Selected);
             foreach (var smr in model.GetComponentsInChildren<SkinnedMeshRenderer>(true))
             {
-                if (smr == null || !sel.Contains(smr.gameObject.name)) continue;
+                if (smr == null || !(sel.Contains(ClothPhysics.KeyOf(smr)) || sel.Contains(smr.gameObject.name))) continue;
                 try { if (TextureOf(smr) is UnityEngine.Object t && t != null) ids.Add(t.GetInstanceID()); } catch { }
             }
             var s = string.Join(",", ids);
@@ -62,7 +66,7 @@ namespace VRoidPlus
         }
 
         public bool Affects(SkinnedMeshRenderer smr) =>
-            Active && !IsSelected(smr.gameObject.name) && !smr.gameObject.name.StartsWith("HairStrand", StringComparison.Ordinal);
+            Active && !IsSelected(smr) && !smr.gameObject.name.StartsWith("HairStrand", StringComparison.Ordinal);
 
         // ------------------------------------------------------------------ layer data
 
@@ -185,7 +189,7 @@ namespace VRoidPlus
             var layers = new List<Layer>();
             foreach (var smr in model.GetComponentsInChildren<SkinnedMeshRenderer>(true))
             {
-                if (smr == null || !sel.Contains(smr.gameObject.name)) continue;
+                if (smr == null || !(sel.Contains(ClothPhysics.KeyOf(smr)) || sel.Contains(smr.gameObject.name))) continue;
                 try { var l = GetLayer(model, smr, originalOf); if (l != null) layers.Add(l); }
                 catch (Exception e) { Info = $"couldn't read '{smr.gameObject.name}': {(e.InnerException ?? e).Message}"; }
             }

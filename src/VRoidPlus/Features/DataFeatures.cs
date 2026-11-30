@@ -198,6 +198,7 @@ namespace VRoidPlus
 
         public static void Update()
         {
+            ExportHooks.Install();
             Avatar.Refresh();
             Safe.Run("ModelFile", ModelFile.Current.Update);
             Safe.Run("HairAnchors", HairAnchors.Update);

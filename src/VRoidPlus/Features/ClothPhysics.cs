@@ -7,7 +7,7 @@ namespace VRoidPlus
 {
     public class ClothPhysicsRule
     {
-        /// <summary>Name of the clothing mesh (its GameObject).</summary>
+        /// <summary>The clothing item's stable key (its material name, see ClothPhysics.KeyOf).</summary>
         public string Mesh = "";
         /// <summary>"skirt" (ring of chains), "hem" (ring of chains on a top's lower part), "hanging" (one chain: tie, ribbon...).</summary>
         public string Kind = "skirt";
@@ -35,7 +35,47 @@ namespace VRoidPlus
 
         public List<ClothPhysicsRule> Rules => ModelFile.Current.ClothPhysics;
         public ClothPhysicsRule RuleFor(string mesh) => Rules.FirstOrDefault(r => r.Mesh == mesh);
-        public readonly Dictionary<string, string> Status = new();   // mesh name -> what happened
+
+        /// <summary>The rule for an item. A rule saved under the old per-copy object name moves to the stable key.</summary>
+        public ClothPhysicsRule RuleFor(SkinnedMeshRenderer smr)
+        {
+            var key = KeyOf(smr);
+            var r = RuleFor(key);
+            if (r != null) return r;
+            r = RuleFor(smr.gameObject.name);
+            if (r != null) r.Mesh = key;
+            return r;
+        }
+
+        public readonly Dictionary<string, string> Status = new();   // item key -> what happened
+
+        private static readonly Dictionary<int, string> _keys = new();
+
+        /// <summary>
+        /// A key for a clothing item that is the same on every copy of the model. VRoid names each copy's mesh
+        /// object with a new id (e.g. "N00_007_02_Tops_01_CLOTH (0982...)" in the editor, another id in photo
+        /// mode and export), but the material keeps the item's name, so settings follow the item everywhere.
+        /// </summary>
+        public static string KeyOf(SkinnedMeshRenderer smr)
+        {
+            var id = smr.GetInstanceID();
+            if (_keys.TryGetValue(id, out var k)) return k;
+            string mat = null;
+            try { mat = (UnityReflect.Get(smr, "sharedMaterial") as UnityEngine.Object)?.name; } catch { }
+            if (!string.IsNullOrEmpty(mat))
+            {
+                mat = mat.Replace(" (Instance)", "").Replace("(Clone)", "").Trim();
+                k = "mat:" + mat;
+            }
+            else k = smr.gameObject.name;
+            if (_keys.Count > 5000) _keys.Clear();
+            return _keys[id] = k;
+        }
+
+        /// <summary>Full names of every bone this feature created this session (to recognise copies that already carry them).</summary>
+        private static readonly HashSet<string> _createdNames = new();
+        /// <summary>Names of the first joint of each chain this session; the export hook registers these as springs.</summary>
+        public static readonly HashSet<string> ChainRoots = new();
 
         private class Built
         {
@@ -126,10 +166,19 @@ namespace VRoidPlus
                 {
                     if (smr == null || !IsClothingCandidate(smr)) continue;
                     var id = smr.GetInstanceID();
-                    var rule = RuleFor(smr.gameObject.name);
+                    var key = KeyOf(smr);
+                    var rule = RuleFor(smr);
                     _built.TryGetValue(id, out var built);
                     if (built != null && (rule == null || built.Signature != rule.Signature)) { Undo(built); _built.Remove(id); built = null; }
                     if (rule == null || built != null) continue;
+                    // A copy of a model that already has the chains (VRoid clones its export model): it carries
+                    // them already, adding them again would double them.
+                    if (CarriesChains(smr))
+                    {
+                        _built[id] = new Built { Smr = smr, Mesh = smr.sharedMesh, Signature = rule.Signature };
+                        Status[key] = "has the physics chains (copied from another model)";
+                        continue;
+                    }
                     try
                     {
                         built = Build(smr, rule, animator, springType, modelSprings);
@@ -138,7 +187,7 @@ namespace VRoidPlus
                     catch (Exception e)
                     {
                         var msg = (e is System.Reflection.TargetInvocationException t ? t.InnerException ?? e : e).Message;
-                        Status[smr.gameObject.name] = "couldn't add physics: " + msg;
+                        Status[key] = "couldn't add physics: " + msg;
                         Plugin.Logger.LogWarning($"Cloth physics on {smr.gameObject.name}: {e}");
                         _built[id] = new Built { Smr = smr, Mesh = smr.sharedMesh, Signature = rule.Signature };   // don't retry every half second
                     }
@@ -148,11 +197,44 @@ namespace VRoidPlus
 
         // ------------------------------------------------------------------ build / undo
 
+        private static bool CarriesChains(SkinnedMeshRenderer smr)
+        {
+            if (_createdNames.Count == 0) return false;
+            foreach (var b in smr.bones) if (b != null && _createdNames.Contains(b.name)) return true;
+            return false;
+        }
+
+        /// <summary>
+        /// Called by the export hook right before VRoid's VRM exporter reads <paramref name="root"/>: adds the
+        /// chains to its clothing now if they aren't there yet (the per-frame update may not have run on it).
+        /// </summary>
+        public string BuildForExport(GameObject root)
+        {
+            if (root == null || Rules.Count == 0) return "no clothing physics rules";
+            var animator = root.GetComponent<Animator>() ?? root.GetComponentInChildren<Animator>(true);
+            if (animator == null) return "no humanoid";
+            var springType = ReflectionPath.FindType("VRM.VRMSpringBone");
+            var springs = springType == null ? new List<Component>() :
+                Compat.FindComponentsByTypeName("VRM.VRMSpringBone, VRM").Where(c => c != null && c.transform.IsChildOf(animator.transform) && !_ownSprings.Contains(c.gameObject.GetInstanceID())).ToList();
+            int added = 0, had = 0;
+            foreach (var smr in animator.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+            {
+                if (smr == null || !IsClothingCandidate(smr)) continue;
+                var rule = RuleFor(smr);
+                if (rule == null) continue;
+                var id = smr.GetInstanceID();
+                if (_built.ContainsKey(id) || CarriesChains(smr)) { had++; continue; }
+                try { var b = Build(smr, rule, animator, springType, springs); if (b != null) { _built[id] = b; added++; } }
+                catch (Exception e) { Plugin.Logger.LogWarning($"Cloth physics on export {smr.gameObject.name}: {e.Message}"); }
+            }
+            return $"clothing physics: {added} items given chains now, {had} already had them";
+        }
+
         private Built Build(SkinnedMeshRenderer smr, ClothPhysicsRule rule, Animator animator, Type springType, List<Component> modelSprings)
         {
             var mesh = smr.sharedMesh;
             if (mesh == null) return null;
-            var name = smr.gameObject.name;
+            var name = KeyOf(smr);
             var bonesSrc = smr.bones;
             var bones = new Transform[bonesSrc.Length];
             for (int i = 0; i < bones.Length; i++) bones[i] = bonesSrc[i];
@@ -326,7 +408,8 @@ namespace VRoidPlus
                     t.SetParent(prev, false);
                     t.localPosition = pos[k, j] - prevPos;
                     t.localRotation = Quaternion.identity;
-                    if (j == 0) { roots.Add(t); built.Created.Add(go); }
+                    if (j == 0) { roots.Add(t); built.Created.Add(go); ChainRoots.Add(go.name); }
+                    _createdNames.Add(go.name);
                     jointIndex[k, j] = newBones.Count;
                     newBones.Add(t);
                     newBind.Add(UnityReflect.Translation(-pos[k, j]) * pBind);
@@ -335,6 +418,7 @@ namespace VRoidPlus
                 // VRoid ends every physics chain with an unweighted "_end" tip bone.
                 var tip = new GameObject();
                 tip.name = Unique(prev.name + "_end");
+                _createdNames.Add(tip.name);
                 tip.transform.SetParent(prev, false);
                 var lastSeg = J >= 2 ? pos[k, J - 1] - pos[k, J - 2] : -up * 0.03f;
                 tip.transform.localPosition = lastSeg;
@@ -373,6 +457,9 @@ namespace VRoidPlus
             Features.Body.InvalidateSkin(mesh.GetInstanceID());
 
             // Drive the chains with a VRM spring bone set up like VRoid's own skirt physics (same colliders).
+            // (A model being exported may have no VRM 0.x springs: the export hook registers the chains there.)
+            Status[name] = $"{N} chain{(N == 1 ? "" : "s")} x {J} joints, {moved} vertices moving";
+            if (springType == null || modelSprings == null || modelSprings.Count == 0) return built;
             var template = modelSprings.FirstOrDefault(c => SpringRootNames(c).IndexOf("Skirt", StringComparison.OrdinalIgnoreCase) >= 0) ?? modelSprings[0];
             var tw = Compat.CastTo(template, springType);
             var holder = new GameObject();
@@ -391,7 +478,6 @@ namespace VRoidPlus
             rootsProp.SetValue(spring, list);
             try { UnityReflect.Call(spring, "Setup", true); } catch { }
 
-            Status[name] = $"{N} chain{(N == 1 ? "" : "s")} x {J} joints, {moved} vertices moving";
             return built;
         }
 
@@ -444,7 +530,7 @@ namespace VRoidPlus
             }
             catch (Exception e) { Plugin.Logger.LogWarning("Cloth physics undo: " + e.Message); }
             foreach (var go in b.Created) if (go != null) UnityEngine.Object.Destroy(go);
-            if (b.Smr != null) Status.Remove(b.Smr.gameObject.name);
+            if (b.Smr != null) Status.Remove(KeyOf(b.Smr));
         }
     }
 }

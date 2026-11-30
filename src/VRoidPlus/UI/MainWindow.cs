@@ -316,8 +316,8 @@ namespace VRoidPlus
             foreach (var smr in _clothList)
             {
                 if (smr == null) continue;
-                var meshName = smr.gameObject.name;
-                var rule = cloth.RuleFor(meshName);
+                var meshName = ClothPhysics.KeyOf(smr);
+                var rule = cloth.RuleFor(smr);
                 var kind = rule?.Kind ?? "off";
                 var kindLabel = ClothPhysics.Kinds.First(k => k.Id == kind).Label;
                 Ui.BeginRow(190);
@@ -458,10 +458,9 @@ namespace VRoidPlus
             foreach (var smr in _seamList)
             {
                 if (smr == null) continue;
-                var n = smr.gameObject.name;
-                var on = seams.IsSelected(n);
+                var on = seams.IsSelected(smr);
                 var nn = Ui.Toggle(on, ClothPhysics.Label(smr));
-                if (nn != on) seams.Select(n, nn);
+                if (nn != on) seams.Select(smr, nn);
             }
             Ui.BeginRow(110);
             Ui.Label("Amount", Ui.Wrap, 120);

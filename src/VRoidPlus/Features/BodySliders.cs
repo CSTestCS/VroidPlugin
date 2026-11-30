@@ -366,6 +366,60 @@ namespace VRoidPlus
                 LastInfo = $"{now:F0}s: {models} models, {seen} skinned meshes, {unreadable} not readable, {noMesh} without mesh, {_states.Count} tracked, applied {Applied}x, overwritten by VRoid {Overwritten}x, frame budget hit {BudgetHits}x, backed off {Backoffs}x, copies of reshaped meshes recognised {CopiesSkipped}x, key {key}, file {File.Path ?? "(unsaved)"}";
         }
 
+        public string ExportInfo = "no export seen yet";
+
+        /// <summary>
+        /// Called by the export hook right before VRoid's VRM exporter reads <paramref name="root"/>: every mesh
+        /// of it gets the slider shape now, in the same frame, unless it already has it. Each mesh is checked
+        /// against the editor model's meshes by the exact vertices the sliders move: if it holds the reshaped
+        /// positions it is left alone, if it holds the original ones it is reshaped. This also works for
+        /// meshes VRoid merged for export, since merging keeps the vertex positions.
+        /// </summary>
+        public void ReshapeForExport(GameObject root)
+        {
+            if (root == null) return;
+            if (AllDefault) { ExportInfo = $"{root.name}: no body settings in use"; return; }
+            var animator = root.GetComponent<Animator>() ?? root.GetComponentInChildren<Animator>(true);
+            if (animator == null) { ExportInfo = $"{root.name}: no humanoid found, left as it is"; return; }
+            var rig = new Rig(animator);
+            var key = Key();
+            var sources = _states.Values.Where(st => IsSourceName(st.Model) && st.Original != null && st.Written != null && st.Original.Length == st.Written.Length).ToList();
+            int reshaped = 0, had = 0, untouched = 0, unknown = 0;
+            foreach (var smr in root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+            {
+                var mesh = smr != null ? smr.sharedMesh : null;
+                if (mesh == null || !mesh.isReadable) continue;
+                var verts = Copy.Vertices(mesh);
+                var set = new HashSet<(float, float, float)>(verts.Length);
+                foreach (var v in verts) set.Add((v.x, v.y, v.z));
+                long hitW = 0, hitO = 0;
+                foreach (var st in sources)
+                    foreach (var i in ChangedIndices(st))
+                    {
+                        var w = st.Written[i]; var o = st.Original[i];
+                        if (set.Contains((w.x, w.y, w.z))) hitW++;
+                        if (set.Contains((o.x, o.y, o.z))) hitO++;
+                    }
+                if (hitW > 0 && hitW >= hitO) { had++; continue; }            // already has the shape
+                if (hitO == 0)
+                {
+                    // Nothing in common with any reshaped part: either the sliders don't touch it, or it
+                    // can't be matched. Reshape it only if it's a fresh mesh we've never written.
+                    if (_states.TryGetValue(mesh.GetInstanceID(), out var known) && known.Written != null) { had++; continue; }
+                    unknown++;
+                }
+                var before = Applied;
+                var st0 = _states.TryGetValue(mesh.GetInstanceID(), out var s0) ? s0 : null;
+                if (st0 != null) st0.BackoffUntil = 0;
+                Process(smr, mesh, key, rig);
+                _decision[mesh.GetInstanceID()] = 'F';
+                if (_states.TryGetValue(mesh.GetInstanceID(), out var done) && done.Model == null) { done.Model = root.name; done.Part = smr.gameObject.name; }
+                if (Applied != before) reshaped++; else untouched++;
+            }
+            ExportInfo = $"{DateTime.Now:HH:mm:ss} export of '{root.name}': {reshaped} meshes reshaped, {had} already had the shape, {untouched} not affected ({unknown} unmatched)";
+            Plugin.Logger.LogInfo("Export: " + ExportInfo);
+        }
+
         /// <summary>One model's skeleton: its humanoid bones and helpers to classify other bones.</summary>
         private class Rig
         {
