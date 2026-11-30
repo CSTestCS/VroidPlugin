@@ -1055,21 +1055,29 @@ namespace VRoidPlus
             var path = VRoidApi.Get(model, "path") as string;
             if (string.IsNullOrEmpty(path)) path = null;
 
-            if (!Equals(engineId, _engine))
+            // The character is identified by its .vroid file: VRoid swaps its internal model object when switching
+            // screens (editor <-> photo mode), which must not throw away unsaved changes.
+            bool engineChanged = !Equals(engineId, _engine);
+            bool firstModel = _engine == null;
+            _engine = engineId;
+
+            if (firstModel || path != Path)
             {
-                bool firstModel = _engine == null;
-                _engine = engineId;
                 var previousPath = Path;
-                Path = path;
-                _mtime = MTime(path);
                 bool hasStored = path != null && System.IO.File.Exists(StorePath(path));
-                bool justWritten = _mtime != DateTime.MinValue && (DateTime.UtcNow - _mtime).TotalSeconds < 15;
-                if (!firstModel && path != null && path != previousPath && !hasStored && justWritten && HasUnsavedChanges)
+                var mtime = MTime(path);
+                bool justWritten = mtime != DateTime.MinValue && (DateTime.UtcNow - mtime).TotalSeconds < 15;
+                bool saveAs = !firstModel && path != null &&
+                              (!engineChanged || (!hasStored && justWritten && HasUnsavedChanges));
+                Path = path;
+                _mtime = mtime;
+                if (saveAs)
                 {
-                    // Looks like "Save As" of the model being edited: keep the current settings with the new file.
+                    // Save As: the same character now lives in a new file; keep its settings with it.
                     Persist();
                     return;
                 }
+                if (!firstModel && path == null && previousPath == null) return;   // still the same unsaved character
                 Values = new Dictionary<string, float>();
                 HairAnchors = new List<AnchorRule>();
                 AccessoryAnchors = new List<AnchorRule>();
@@ -1087,14 +1095,7 @@ namespace VRoidPlus
                 return;
             }
 
-            if (path != Path && path != null)
-            {
-                // Save As: the same model now lives in a new file.
-                Path = path;
-                _mtime = MTime(path);
-                Persist();
-            }
-            else if (path != null)
+            if (path != null)
             {
                 var m = MTime(path);
                 if (m > _mtime) { _mtime = m; Persist(); }   // VRoid wrote the file: the user saved

@@ -39,6 +39,10 @@ namespace VRoidPlus
 
         public void Reset(string cat) { foreach (var p in Params) File.Values.Remove(Key(cat, p.Id)); _next = 0; }
 
+        public void ResetAllSettings() { foreach (var (cat, _) in Categories) Reset(cat); }
+
+        public bool IsDefault(string cat) => Params.All(p => !File.Values.ContainsKey(Key(cat, p.Id)));
+
         private class Spring
         {
             public object Wrapper;

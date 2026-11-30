@@ -267,13 +267,20 @@ namespace VRoidPlus
         {
             var ph = Features.Physics;
             Text("Make hair, skirts, dresses and other swaying parts flowier or springier. VRoid's own collisions stay in place. 100% = VRoid's own settings.");
-            Hint("This affects photo mode, where VRoid runs the physics. Exports and VRoid Hub uploads keep VRoid's own physics for now. Saved with the .vroid file.");
+            Hint("This affects photo mode, where VRoid runs the physics. Exports and VRoid Hub uploads keep VRoid's own physics for now.");
+            var mf = ModelFile.Current;
+            Hint((mf.Path != null ? $"Settings for {System.IO.Path.GetFileName(mf.Path)}" : "Settings for this new character") +
+                 ": saved together with the .vroid file when you save it in VRoid" + (mf.HasUnsavedChanges ? " - you have unsaved VRoid Plus changes." : "."));
             Hint("Status: " + ph.Info);
+            if (Ui.Button("Reset all physics to VRoid's defaults", 270)) ph.ResetAllSettings();
             if (Ui.Button("Reset physics (if something looks stuck)", 270)) ph.ResetAll();
             DrawClothPhysics();
             foreach (var (cat, label) in PhysicsTuning.Categories)
             {
-                Header(label);
+                Ui.BeginRow(130);
+                Ui.Label(label + (ph.IsDefault(cat) ? "" : "  (changed)"), Ui.Bold);
+                if (Ui.Button("Reset to default", 126)) ph.Reset(cat);
+                Ui.EndRow();
                 foreach (var (p, plabel, min, max) in PhysicsTuning.Params)
                 {
                     var v = ph.Get(cat, p);
