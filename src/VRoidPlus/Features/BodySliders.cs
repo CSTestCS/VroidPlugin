@@ -403,10 +403,13 @@ namespace VRoidPlus
                 if (hitW > 0 && hitW >= hitO) { had++; continue; }            // already has the shape
                 if (hitO == 0)
                 {
-                    // Nothing in common with any reshaped part: either the sliders don't touch it, or it
-                    // can't be matched. Reshape it only if it's a fresh mesh we've never written.
                     if (_states.TryGetValue(mesh.GetInstanceID(), out var known) && known.Written != null) { had++; continue; }
-                    unknown++;
+                    // No exact positions in common: VRoid may have baked the mesh into another position
+                    // (normalising the model for export). Compare the shape itself, which moving or rotating
+                    // doesn't change: distances from the moved vertices to nearby unmoved ones.
+                    var verdict = CompareShape(verts, sources, smr.gameObject.name);
+                    if (verdict == 'W') { had++; continue; }
+                    if (verdict != 'O') { unknown++; continue; }                // can't tell: don't risk doubling
                 }
                 var before = Applied;
                 var st0 = _states.TryGetValue(mesh.GetInstanceID(), out var s0) ? s0 : null;
@@ -416,8 +419,59 @@ namespace VRoidPlus
                 if (_states.TryGetValue(mesh.GetInstanceID(), out var done) && done.Model == null) { done.Model = root.name; done.Part = smr.gameObject.name; }
                 if (Applied != before) reshaped++; else untouched++;
             }
-            ExportInfo = $"{DateTime.Now:HH:mm:ss} export of '{root.name}': {reshaped} meshes reshaped, {had} already had the shape, {untouched} not affected ({unknown} unmatched)";
+            ExportInfo = $"{DateTime.Now:HH:mm:ss} export of '{root.name}': {reshaped} meshes reshaped, {had} already had the shape, {untouched} not affected, {unknown} couldn't be matched (left as they are)";
             Plugin.Logger.LogInfo("Export: " + ExportInfo);
+        }
+
+        /// <summary>
+        /// 'W' the mesh has the slider shape, 'O' it has the original shape, '?' no source mesh lines up. Works
+        /// when the mesh was moved/rotated/scaled as a whole (vertex order and count kept, as baking does).
+        /// </summary>
+        private char CompareShape(Vector3[] v, List<MeshState> sources, string part)
+        {
+            foreach (var st in sources.Where(x => x.Original.Length == v.Length).OrderByDescending(x => x.Part == part))
+            {
+                var changed = ChangedIndices(st);
+                if (changed.Length == 0) continue;
+                var isChanged = new HashSet<int>(changed);
+                var anchors = new List<int>();
+                int step = Math.Max(1, v.Length / 3000);
+                for (int i = 0; i < v.Length; i += step) if (!isChanged.Contains(i)) anchors.Add(i);
+                if (anchors.Count < 8) continue;
+                // Scale between this mesh and the source, from distances between unmoved vertices.
+                double num = 0, den = 0;
+                for (int k = 0; k + 1 < anchors.Count && k < 400; k += 2)
+                {
+                    int a = anchors[k], b = anchors[anchors.Count - 1 - k];
+                    num += (v[a] - v[b]).magnitude; den += (st.Original[a] - st.Original[b]).magnitude;
+                }
+                if (den < 1e-6) continue;
+                double scale = num / den;
+                // Check the anchors really line up (same mesh, only moved as a whole).
+                double fit = 0, fitN = 0;
+                for (int k = 0; k + 3 < anchors.Count && k < 400; k += 3)
+                {
+                    int a = anchors[k], b = anchors[k + 1];
+                    fit += Math.Abs((v[a] - v[b]).magnitude - scale * (st.Original[a] - st.Original[b]).magnitude);
+                    fitN += scale * (st.Original[a] - st.Original[b]).magnitude;
+                }
+                if (fitN <= 0 || fit / fitN > 0.01) continue;
+                double errW = 0, errO = 0;
+                int cstep = Math.Max(1, changed.Length / 300);
+                for (int c = 0; c < changed.Length; c += cstep)
+                {
+                    int i = changed[c];
+                    // nearest unmoved vertex in the source
+                    int best = anchors[0]; float bd = float.MaxValue;
+                    foreach (var a in anchors) { var d = (st.Original[a] - st.Original[i]).sqrMagnitude; if (d < bd) { bd = d; best = a; } }
+                    var dv = (v[i] - v[best]).magnitude;
+                    errW += Math.Abs(dv - scale * (st.Written[i] - st.Written[best]).magnitude);
+                    errO += Math.Abs(dv - scale * (st.Original[i] - st.Original[best]).magnitude);
+                }
+                if (errW < 0.5 * errO) return 'W';
+                if (errO < 0.5 * errW) return 'O';
+            }
+            return '?';
         }
 
         /// <summary>One model's skeleton: its humanoid bones and helpers to classify other bones.</summary>

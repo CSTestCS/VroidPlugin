@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using HarmonyLib;
@@ -28,42 +30,62 @@ namespace VRoidPlus
             if (_tried) return;
             _tried = true;
             var notes = new System.Collections.Generic.List<string>();
-            try
+            Harmony harmony;
+            try { harmony = new Harmony(Plugin.Guid + ".export"); }
+            catch (Exception e) { Info = "Harmony unavailable: " + e.Message; Plugin.Logger.LogError(Info); return; }
+            const BindingFlags Any = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+            void Hook(string type, string method, Func<MethodInfo, bool> match, string prefix, string postfix, string label)
             {
-                var harmony = new Harmony(Plugin.Guid + ".export");
-                var me = ReflectionPath.FindType("UniVRM10.ModelExporter")?.GetMethod("Export", BindingFlags.Instance | BindingFlags.Public);
-                if (me != null)
+                try
                 {
-                    harmony.Patch(me, prefix: new HarmonyMethod(typeof(ExportHooks).GetMethod(nameof(ModelExportPrefix), BindingFlags.Static | BindingFlags.NonPublic)));
-                    notes.Add("model hook on");
+                    var t = ReflectionPath.FindType(type);
+                    var ms = t?.GetMethods(Any).Where(m => m.Name == method && match(m)).ToList() ?? new List<MethodInfo>();
+                    if (ms.Count == 0) { notes.Add(label + " not found"); return; }
+                    foreach (var m in ms)
+                        harmony.Patch(m,
+                            prefix: prefix == null ? null : new HarmonyMethod(typeof(ExportHooks).GetMethod(prefix, BindingFlags.Static | BindingFlags.NonPublic)),
+                            postfix: postfix == null ? null : new HarmonyMethod(typeof(ExportHooks).GetMethod(postfix, BindingFlags.Static | BindingFlags.NonPublic)));
+                    notes.Add(label + " on" + (ms.Count > 1 ? $" x{ms.Count}" : ""));
                 }
-                else notes.Add("ModelExporter.Export not found");
+                catch (Exception e)
+                {
+                    notes.Add($"{label} failed: {e.Message}");
+                    Plugin.Logger.LogError($"Export hook {label}: {e}");
+                }
+            }
+            bool TakesGo(MethodInfo m, string name) => m.GetParameters().Any(p => p.Name == name && p.ParameterType == typeof(GameObject));
+
+            // The model: VRoid exports VRM 0.x (VRM.VRMExporter, which copies the model in gltfExporter.Prepare)
+            // and converts the result to 1.0. The 1.0 exporter is hooked too in case a version uses it directly.
+            Hook("VRM.VRMBoneNormalizer", "Execute", m => TakesGo(m, "go"), nameof(ExportGoPrefix), null, "normalize");
+            Hook("VRM.VRMBoneNormalizer", "ExecuteAsync", m => TakesGo(m, "go"), nameof(ExportGoPrefix), null, "normalize (async)");
+            Hook("VRM.VRMExporter", "Export", m => m.IsStatic && TakesGo(m, "go"), nameof(ExportGoPrefix), null, "VRM 0.x export");
+            Hook("UniGLTF.gltfExporter", "Prepare", m => TakesGo(m, "go"), nameof(ExportGoPrefix), null, "glTF prepare");
+            Hook("UniVRM10.ModelExporter", "Export", m => !m.IsStatic && TakesGo(m, "root"), nameof(ModelExportPrefix), null, "VRM 1.0 export");
 #if IL2CPP
-                var tg = ReflectionPath.FindType("UniGLTF.ExportingGltfData")?.GetMethod("ToGlbBytes", BindingFlags.Instance | BindingFlags.Public, null, Type.EmptyTypes, null);
-                if (tg != null)
-                {
-                    harmony.Patch(tg, postfix: new HarmonyMethod(typeof(ExportHooks).GetMethod(nameof(ToGlbPostfix), BindingFlags.Static | BindingFlags.NonPublic)));
-                    notes.Add("file hook on");
-                }
-                else notes.Add("ExportingGltfData.ToGlbBytes not found");
+            // The file: the 0.x file as it's written, and the 1.0 file the conversion produces.
+            Hook("UniGLTF.ExportingGltfData", "ToGlbBytes", m => m.GetParameters().Length == 0, null, nameof(BytesPostfix), "file write");
+            Hook("UniVRM10.MigrationVrm", "Migrate", m => m.IsStatic && m.ReturnType == typeof(Il2CppStructArray<byte>), null, nameof(BytesPostfix), "1.0 conversion");
 #endif
-            }
-            catch (Exception e)
-            {
-                notes.Add("failed: " + e.Message);
-                Plugin.Logger.LogError("Export hooks: " + e);
-            }
             Info = string.Join(", ", notes);
             Plugin.Logger.LogInfo("Export hooks: " + Info);
         }
 
         // ModelExporter.Export(GltfExportSettings settings, INativeArrayManager arrayManager, GameObject root)
         // (Harmony matches the parameter by its name, "root" in VRoid's build.)
+        private static void ExportGoPrefix(GameObject go) => ModelExportPrefix(go);
+
+        private static int _lastRoot;
+        private static int _lastFrame = -1;
+
         private static void ModelExportPrefix(GameObject root)
         {
             try
             {
                 if (root == null) return;
+                // The same model can pass several hooks in a row (export, then its copy step): once per frame.
+                if (root.GetInstanceID() == _lastRoot && Time.frameCount == _lastFrame) return;
+                _lastRoot = root.GetInstanceID(); _lastFrame = Time.frameCount;
                 Plugin.Logger.LogInfo($"Export: VRoid is exporting '{root.name}'");
                 // Shape first (the clothing chains change skin weights, the shape is made with VRoid's weights).
                 Safe.Run("Export reshape", () => Features.Body.ReshapeForExport(root));
@@ -76,7 +98,7 @@ namespace VRoidPlus
         }
 
 #if IL2CPP
-        private static void ToGlbPostfix(ref Il2CppStructArray<byte> __result)
+        private static void BytesPostfix(ref Il2CppStructArray<byte> __result)
         {
             try
             {
@@ -84,6 +106,7 @@ namespace VRoidPlus
                 var bytes = ToManaged(__result);
                 var fixedBytes = GlbSprings.AddChains(bytes, ClothPhysics.ChainRoots, out var info);
                 Plugin.Logger.LogInfo($"Export file ({bytes.Length / 1024} KB): {info}");
+                if (fixedBytes == null && info.StartsWith("not a GLB", StringComparison.Ordinal)) return;
                 LastExport += "; file: " + info;
                 if (fixedBytes == null) return;
                 __result = ToIl2Cpp(fixedBytes);

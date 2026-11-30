@@ -37,15 +37,18 @@ namespace VRoidPlus
             var parent = Enumerable.Repeat(-1, nodes.Count).ToArray();
             for (int i = 0; i < children.Length; i++) foreach (var c in children[i]) if (c >= 0 && c < parent.Length) parent[c] = i;
 
+            static string Strip(string n) { var i = n.IndexOf("transferable_", StringComparison.Ordinal); return i >= 0 ? n.Substring(i + 13) : n; }
+            var patterns = chainRoots.Select(Strip).Distinct().Select(r => new Regex("^" + Regex.Escape(r) + @"(_\d+)?$")).ToList();
+            bool IsOurRoot(int i) => patterns.Any(p => p.IsMatch(Strip(names[i])));
+
             var exts = root["extensions"] as JsonObject;
-            if (exts == null) root["extensions"] = exts = new JsonObject();
-            var sb = exts["VRMC_springBone"] as JsonObject;
-            if (sb == null)
+            if (exts?["VRMC_springBone"] is not JsonObject sb)
             {
-                exts["VRMC_springBone"] = sb = new JsonObject { ["specVersion"] = "1.0" };
-                var used = root["extensionsUsed"] as JsonArray;
-                if (used == null) root["extensionsUsed"] = used = new JsonArray();
-                if (!used.Any(u => (string)u == "VRMC_springBone")) used.Add("VRMC_springBone");
+                // VRM 0.x (VRoid exports 0.x first and converts it to 1.0 afterwards): add the chains to
+                // secondaryAnimation; the conversion then turns them into 1.0 springs like VRoid's own.
+                if (exts?["VRM"] is JsonObject vrm0) return AddVrm0(glb, jsonLen, root, vrm0, names, children, IsOurRoot, out info);
+                info = "no spring bone data in the file (not a VRM)";
+                return null;
             }
             var springs = sb["springs"] as JsonArray;
             if (springs == null) sb["springs"] = springs = new JsonArray();
@@ -59,15 +62,13 @@ namespace VRoidPlus
                         ?? springs.OfType<JsonObject>().FirstOrDefault();
             var tJoint = (template?["joints"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault();
 
-            static string Strip(string n) { var i = n.IndexOf("transferable_", StringComparison.Ordinal); return i >= 0 ? n.Substring(i + 13) : n; }
             var ours = new HashSet<int>();
-            var patterns = chainRoots.Select(Strip).Distinct().Select(r => new Regex("^" + Regex.Escape(r) + @"(_\d+)?$")).ToList();
             int added = 0;
             for (int i = 0; i < names.Length; i++)
             {
                 if (inSpring.Contains(i) || ours.Contains(i)) continue;
+                if (!IsOurRoot(i)) continue;
                 var n = Strip(names[i]);
-                if (!patterns.Any(p => p.IsMatch(n))) continue;
                 // Walk the chain down: each of our joints has exactly one child (the next joint, then the _end tip).
                 var chain = new List<int> { i };
                 for (int cur = i; children[cur].Length == 1 && chain.Count < 64;)
@@ -105,6 +106,53 @@ namespace VRoidPlus
             }
             if (added == 0) { info = "no unregistered plugin chains found in the file"; return null; }
 
+            info = $"added {added} spring{(added == 1 ? "" : "s")} ({ours.Count} joints) for the plugin's physics chains";
+            return Rebuild(glb, jsonLen, root);
+        }
+
+        private static byte[] AddVrm0(byte[] glb, int jsonLen, JsonObject root, JsonObject vrm0, string[] names, int[][] children, Func<int, bool> isOurRoot, out string info)
+        {
+            var sec = vrm0["secondaryAnimation"] as JsonObject;
+            if (sec == null) vrm0["secondaryAnimation"] = sec = new JsonObject();
+            var groups = sec["boneGroups"] as JsonArray;
+            if (groups == null) sec["boneGroups"] = groups = new JsonArray();
+            if (sec["colliderGroups"] == null) sec["colliderGroups"] = new JsonArray();
+
+            // Every node a group already moves (its roots and everything under them).
+            var covered = new HashSet<int>();
+            void Cover(int n) { if (n < 0 || n >= children.Length || !covered.Add(n)) return; foreach (var c in children[n]) Cover(c); }
+            foreach (var g in groups.OfType<JsonObject>())
+                if (g["bones"] is JsonArray bs) foreach (var b in bs) if (b != null) Cover((int)b);
+
+            var template = groups.OfType<JsonObject>().FirstOrDefault(g => g["bones"] is JsonArray bs && bs.Any(b => b != null && (int)b < names.Length && names[(int)b].Contains("Skirt")))
+                        ?? groups.OfType<JsonObject>().FirstOrDefault();
+            var roots = new JsonArray();
+            int count = 0;
+            for (int i = 0; i < names.Length; i++)
+            {
+                if (covered.Contains(i) || !isOurRoot(i) || children[i].Length == 0) continue;
+                roots.Add(i); Cover(i); count++;
+            }
+            if (count == 0) { info = "no unregistered plugin chains found in the file (0.x)"; return null; }
+            var group = new JsonObject
+            {
+                ["comment"] = "VRoidPlus clothing",
+                ["stiffiness"] = Clone(template?["stiffiness"]) ?? 0.5,
+                ["gravityPower"] = Clone(template?["gravityPower"]) ?? 0,
+                ["gravityDir"] = Clone(template?["gravityDir"]) ?? new JsonObject { ["x"] = 0, ["y"] = -1, ["z"] = 0 },
+                ["dragForce"] = Clone(template?["dragForce"]) ?? 0.4,
+                ["center"] = Clone(template?["center"]) ?? -1,
+                ["hitRadius"] = Clone(template?["hitRadius"]) ?? 0.02,
+                ["bones"] = roots,
+                ["colliderGroups"] = Clone(template?["colliderGroups"]) ?? new JsonArray(),
+            };
+            groups.Add(group);
+            info = $"added {count} chains to the VRM 0.x physics (template: {(template?["comment"] ?? "none")})";
+            return Rebuild(glb, jsonLen, root);
+        }
+
+        private static byte[] Rebuild(byte[] glb, int jsonLen, JsonObject root)
+        {
             // Rebuild the GLB with the new JSON (padded with spaces to 4 bytes) and the original remaining chunks.
             var json = Encoding.UTF8.GetBytes(root.ToJsonString());
             int pad = (4 - json.Length % 4) % 4;
@@ -118,7 +166,6 @@ namespace VRoidPlus
                 w.Write(json); for (int p = 0; p < pad; p++) w.Write((byte)0x20);
                 w.Write(glb, 20 + jsonLen, rest);
             }
-            info = $"added {added} spring{(added == 1 ? "" : "s")} ({ours.Count} joints) for the plugin's physics chains";
             return ms.ToArray();
         }
     }
