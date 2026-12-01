@@ -223,6 +223,7 @@ namespace VRoidPlus
         /// </summary>
         public static void LateUpdate()
         {
+            Safe.Run("Colliders follow", Colliders.Follow);
             Safe.Run("Watch", () =>
             {
                 if (Time.unscaledTime >= _nextRevisionPoll || RecentlyRebuilt)

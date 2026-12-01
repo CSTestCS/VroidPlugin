@@ -264,11 +264,53 @@ namespace VRoidPlus
         private readonly Dictionary<int, object[]> _origGroups = new();    // spring id -> VRoid's own collider groups
         private readonly Dictionary<int, string> _applied = new();          // spring id -> what was applied
         private readonly Dictionary<int, object> _ourGroups = new();        // holder object id -> our group component
+        private readonly Dictionary<(int model, HumanBodyBones bone), (Transform holder, Transform bone)> _holders = new();
+
+        /// <summary>Every frame (LateUpdate): our collider holders take their bone's place, like children would.</summary>
+        public void Follow()
+        {
+            if (_holders.Count == 0) return;
+            List<(int, HumanBodyBones)> gone = null;
+            foreach (var kv in _holders)
+            {
+                var (holder, bone) = kv.Value;
+                if (holder == null || bone == null) { (gone ??= new()).Add(kv.Key); continue; }
+                holder.position = bone.position;
+                holder.rotation = bone.rotation;
+            }
+            if (gone == null) return;
+            foreach (var k in gone)
+            {
+                var h = _holders[k].holder;
+                if (h != null) UnityEngine.Object.Destroy(h.gameObject);
+                _holders.Remove(k);
+            }
+        }
+
+        private void DropHolders()
+        {
+            foreach (var (h, _) in _holders.Values) if (h != null) UnityEngine.Object.Destroy(h.gameObject);
+            _holders.Clear();
+            _ourGroups.Clear();
+            _groupFit.Clear();
+        }
         private readonly Dictionary<int, int> _groupFit = new();            // our group component id -> fit version
         public int SpringsUsing;
 
+        private float _suspendUntil;
+
+        /// <summary>Puts VRoid's own collisions back on photo mode's model for a while (VRoid is copying/exporting).</summary>
+        public void Suspend(float seconds)
+        {
+            _suspendUntil = Time.unscaledTime + seconds;
+            if (_origGroups.Count == 0) return;
+            foreach (var m in Avatar.AllHumanoids().Where(x => x != null && x.gameObject.name == "PhotoBoothModel")) Apply(m, true);
+            _applied.Clear();
+        }
+
         public void Update()
         {
+            if (Time.unscaledTime < _suspendUntil) return;
             if (Time.unscaledTime < _next) return;
             _next = Time.unscaledTime + 0.5f;
             _springType ??= ReflectionPath.FindType("VRM.VRMSpringBone");
@@ -282,6 +324,7 @@ namespace VRoidPlus
             if (!AnyOn)
             {
                 foreach (var m in photo) Apply(m, true);
+                if (_holders.Count > 0) DropHolders();
                 Info = "off";
                 return;
             }
@@ -365,18 +408,23 @@ namespace VRoidPlus
             {
                 var bone = model.GetBoneTransform(g.Key);
                 if (bone == null) continue;
-                Transform holder = null;
-                foreach (var ch in bone.GetComponentsInChildren<Transform>(true))
-                    if (ch != null && ch.name == HolderName && ch.parent == bone) { holder = ch; break; }
-                if (holder == null)
+                // The holder lives outside the model (VRoid copies and rebuilds its models and doesn't expect
+                // extra objects in the skeleton) and follows the bone every frame (Follow).
+                var hkey = (model.GetInstanceID(), g.Key);
+                if (!_holders.TryGetValue(hkey, out var hb) || hb.holder == null)
                 {
                     var go = new GameObject();
                     go.name = HolderName;
-                    holder = go.transform;
-                    holder.SetParent(bone, false);
-                    holder.localPosition = Vector3.zero;
-                    holder.localRotation = Quaternion.identity;
+                    go.hideFlags = HideFlags.HideAndDontSave;
+                    UnityEngine.Object.DontDestroyOnLoad(go);
+                    hb = (go.transform, bone);
+                    _holders[hkey] = hb;
                 }
+                hb.bone = bone;
+                _holders[hkey] = hb;
+                var holder = hb.holder;
+                holder.position = bone.position;
+                holder.rotation = bone.rotation;
                 var hid = holder.gameObject.GetInstanceID();
                 if (!_ourGroups.TryGetValue(hid, out var comp) || comp == null || (comp is Component cc && cc == null))
                     _ourGroups[hid] = comp = UnityReflect.AddComponent(holder.gameObject, _groupType);

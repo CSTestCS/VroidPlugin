@@ -65,7 +65,7 @@ namespace VRoidPlus
 #if IL2CPP
             // The file: the 0.x file as it's written, and the 1.0 file the conversion produces.
             Hook("UniGLTF.ExportingGltfData", "ToGlbBytes", m => m.GetParameters().Length == 0, null, nameof(BytesPostfix), "file write");
-            Hook("UniVRM10.MigrationVrm", "Migrate", m => m.IsStatic && m.ReturnType == typeof(Il2CppStructArray<byte>), null, nameof(BytesPostfix), "1.0 conversion");
+            Hook("UniVRM10.MigrationVrm", "Migrate", m => m.IsStatic && m.ReturnType == typeof(Il2CppStructArray<byte>), null, nameof(MigratePostfix), "1.0 conversion");
 #endif
             Info = string.Join(", ", notes);
             Plugin.Logger.LogInfo("Export hooks: " + Info);
@@ -75,6 +75,8 @@ namespace VRoidPlus
         // (Harmony matches the parameter by its name, "root" in VRoid's build.)
         private static void ExportGoPrefix(GameObject go) => ModelExportPrefix(go);
 
+        /// <summary>Until when the file hooks may change exported files (set when a real export starts).</summary>
+        private static DateTime _armedUntil = DateTime.MinValue;
         private static int _lastRoot;
         private static int _lastFrame = -1;
 
@@ -83,10 +85,18 @@ namespace VRoidPlus
             try
             {
                 if (root == null) return;
+                // VRoid is about to read/copy a model: put photo mode's collisions back to VRoid's own for a moment.
+                Safe.Run("Export collisions suspend", () => Features.Colliders.Suspend(3f));
                 // The same model can pass several hooks in a row (export, then its copy step): once per frame.
                 if (root.GetInstanceID() == _lastRoot && Time.frameCount == _lastFrame) return;
                 _lastRoot = root.GetInstanceID(); _lastFrame = Time.frameCount;
                 Plugin.Logger.LogInfo($"Export: VRoid is exporting '{root.name}'");
+                // Only a real export/upload gets its file changed; VRoid's own internal copies are left alone.
+                var n = root.name;
+                bool internalCopy = n.StartsWith("PreviewModelOrigin", StringComparison.Ordinal) || n.StartsWith("CurrentModelOrigin", StringComparison.Ordinal) ||
+                                    n.StartsWith("PhotoBoothModel", StringComparison.Ordinal) || n.StartsWith("MeshReductionReference", StringComparison.Ordinal);
+                if (!internalCopy) _armedUntil = DateTime.UtcNow.AddSeconds(30);
+                if (internalCopy) return;
                 // Shape first (the clothing chains change skin weights, the shape is made with VRoid's weights).
                 Safe.Run("Export reshape", () => Features.Body.ReshapeForExport(root));
                 Safe.Run("Export collisions", () => Features.Colliders.EnsureFitted());
@@ -99,11 +109,22 @@ namespace VRoidPlus
         }
 
 #if IL2CPP
+        // The 1.0 conversion is the last step of an export: after it, stop changing files (a 2 s grace covers the
+        // conversion's own nested call).
+        private static void MigratePostfix(ref Il2CppStructArray<byte> __result)
+        {
+            BytesPostfix(ref __result);
+            var end = DateTime.UtcNow.AddSeconds(2);
+            if (_armedUntil > end) _armedUntil = end;
+        }
+
         private static void BytesPostfix(ref Il2CppStructArray<byte> __result)
         {
             try
             {
                 if (__result == null) return;
+                // Not during a real export (VRoid also writes VRM data for its own use): leave it alone.
+                if (DateTime.UtcNow > _armedUntil) return;
                 var spec = Features.Colliders.ExportSpec();
                 if (ClothPhysics.ChainRoots.Count == 0 && spec.Spheres.Count == 0) return;
                 var bytes = ToManaged(__result);
