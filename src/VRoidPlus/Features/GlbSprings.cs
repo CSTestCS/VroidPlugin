@@ -19,7 +19,17 @@ namespace VRoidPlus
         private const uint Magic = 0x46546C67;     // "glTF"
         private const uint JsonChunk = 0x4E4F534A; // "JSON"
 
-        private static JsonNode Clone(JsonNode n) => n == null ? null : JsonNode.Parse(n.ToJsonString());
+        /// <summary>The JSON of a GLB file, or null.</summary>
+        internal static JsonObject ParseJson(byte[] glb, out int jsonLen)
+        {
+            jsonLen = 0;
+            if (glb == null || glb.Length < 20 || BitConverter.ToUInt32(glb, 0) != Magic) return null;
+            jsonLen = (int)BitConverter.ToUInt32(glb, 12);
+            if (BitConverter.ToUInt32(glb, 16) != JsonChunk || 20 + jsonLen > glb.Length) return null;
+            return JsonNode.Parse(Encoding.UTF8.GetString(glb, 20, jsonLen)) as JsonObject;
+        }
+
+        internal static JsonNode Clone(JsonNode n) => n == null ? null : JsonNode.Parse(n.ToJsonString());
 
         /// <summary>Returns the new file, or null when nothing needed adding. <paramref name="info"/> says what happened.</summary>
         public static byte[] AddChains(byte[] glb, IReadOnlyCollection<string> chainRoots, out string info)
@@ -172,7 +182,7 @@ namespace VRoidPlus
             return score;
         }
 
-        private static byte[] Rebuild(byte[] glb, int jsonLen, JsonObject root)
+        internal static byte[] Rebuild(byte[] glb, int jsonLen, JsonObject root)
         {
             // Rebuild the GLB with the new JSON (padded with spaces to 4 bytes) and the original remaining chunks.
             var json = Encoding.UTF8.GetBytes(root.ToJsonString());

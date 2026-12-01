@@ -194,6 +194,7 @@ namespace VRoidPlus
         public static readonly PoseEditor Pose = new();
         public static readonly PhysicsTuning Physics = new();
         public static readonly ClothPhysics Cloth = new();
+        public static readonly BodyColliders Colliders = new();
         public static readonly SeamSquish Seams = new();
 
         public static void Update()
@@ -206,6 +207,7 @@ namespace VRoidPlus
             Safe.Run("Pose", Pose.Update);
             Safe.Run("Cloth", Cloth.Update);
             Safe.Run("Physics", Physics.Update);
+            Safe.Run("Colliders", Colliders.Update);
         }
 
         private static string _lastRevision = "";

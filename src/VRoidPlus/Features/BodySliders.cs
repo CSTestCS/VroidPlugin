@@ -260,6 +260,9 @@ namespace VRoidPlus
         /// <summary>No body shape setting is in use (physics settings and an unused seam selection don't count).</summary>
         public bool AllDefault => !File.Values.Keys.Any(k => !k.StartsWith("phys.", StringComparison.Ordinal) && !k.StartsWith("seam.", StringComparison.Ordinal)) && !Features.Seams.Active;
 
+        /// <summary>Changes whenever any body shape setting changes.</summary>
+        public string ShapeKey => Key();
+
         private string Key() => string.Join("|", Sliders.Select(s => Get(s.Id).ToString("F3"))) + "|" +
                                 string.Join("|", new[] { "L", "R" }.SelectMany(side => SquishDefaults.Keys.Select(p => GetSquish(side, p).ToString("F3")))) + "|" +
                                 string.Join("|", Bulges.SelectMany(b => BulgeDefaults.Keys.Select(p => GetBulge(b, p).ToString("F3")))) + "|" +

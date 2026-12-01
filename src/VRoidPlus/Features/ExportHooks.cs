@@ -89,6 +89,7 @@ namespace VRoidPlus
                 Plugin.Logger.LogInfo($"Export: VRoid is exporting '{root.name}'");
                 // Shape first (the clothing chains change skin weights, the shape is made with VRoid's weights).
                 Safe.Run("Export reshape", () => Features.Body.ReshapeForExport(root));
+                Safe.Run("Export collisions", () => Features.Colliders.EnsureFitted());
                 string cloth = "";
                 Safe.Run("Export clothing physics", () => cloth = Features.Cloth.BuildForExport(root));
                 LastExport = $"{DateTime.Now:HH:mm:ss} '{root.name}': {Features.Body.ExportInfo}; {cloth}";
@@ -102,14 +103,25 @@ namespace VRoidPlus
         {
             try
             {
-                if (__result == null || ClothPhysics.ChainRoots.Count == 0) return;
+                if (__result == null) return;
+                var spec = Features.Colliders.ExportSpec();
+                if (ClothPhysics.ChainRoots.Count == 0 && spec.Spheres.Count == 0) return;
                 var bytes = ToManaged(__result);
-                var fixedBytes = GlbSprings.AddChains(bytes, ClothPhysics.ChainRoots, out var info);
-                Plugin.Logger.LogInfo($"Export file ({bytes.Length / 1024} KB): {info}");
-                if (fixedBytes == null && info.StartsWith("not a GLB", StringComparison.Ordinal)) return;
-                LastExport += "; file: " + info;
-                if (fixedBytes == null) return;
-                __result = ToIl2Cpp(fixedBytes);
+                if (GlbSprings.ParseJson(bytes, out _) == null) return;   // not a glTF file
+                bool changed = false;
+                if (ClothPhysics.ChainRoots.Count > 0)
+                {
+                    var withChains = GlbSprings.AddChains(bytes, ClothPhysics.ChainRoots, out var info);
+                    Plugin.Logger.LogInfo($"Export file ({bytes.Length / 1024} KB): {info}");
+                    LastExport += "; file: " + info;
+                    if (withChains != null) { bytes = withChains; changed = true; }
+                }
+                // After the chains, so they get the fitted colliders too.
+                var withColliders = GlbColliders.Apply(bytes, spec, out var cinfo);
+                Plugin.Logger.LogInfo($"Export file collisions: {cinfo}");
+                LastExport += "; collisions: " + cinfo;
+                if (withColliders != null) { bytes = withColliders; changed = true; }
+                if (changed) __result = ToIl2Cpp(bytes);
             }
             catch (Exception e) { Plugin.Logger.LogError("Export file hook: " + e); }
         }

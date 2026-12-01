@@ -123,6 +123,7 @@ namespace VRoidPlus
             sb.AppendLine("== Body sliders");
             sb.AppendLine("  " + Features.Body.LastInfo);
             sb.AppendLine("  models: " + Features.Body.ModelsInfo);
+            sb.AppendLine("  fitted collisions: " + Features.Colliders.Info);
             sb.AppendLine("  export hooks: " + ExportHooks.Info);
             sb.AppendLine("  last export: " + ExportHooks.LastExport);
             sb.AppendLine("  physics chains this session: " + string.Join(", ", ClothPhysics.ChainRoots));

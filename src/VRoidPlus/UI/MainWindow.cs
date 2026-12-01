@@ -267,14 +267,15 @@ namespace VRoidPlus
         {
             var ph = Features.Physics;
             Text("Make hair, skirts, dresses and other swaying parts flowier or springier. VRoid's own collisions stay in place. 100% = VRoid's own settings.");
-            Hint("This affects photo mode, where VRoid runs the physics. Exports and VRoid Hub uploads keep VRoid's own physics for now.");
+            Hint("Stiffness, damping and gravity changes affect photo mode, where VRoid runs the physics. Added clothing physics and fitted body collisions also go into exports and VRoid Hub uploads.");
             var mf = ModelFile.Current;
             Hint((mf.Path != null ? $"Settings for {System.IO.Path.GetFileName(mf.Path)}" : "Settings for this new character") +
                  ": saved together with the .vroid file when you save it in VRoid" + (mf.HasUnsavedChanges ? " - you have unsaved VRoid Plus changes." : "."));
             Hint("Status: " + ph.Info);
-            if (Ui.Button("Reset all physics to VRoid's defaults", 270)) ph.ResetAllSettings();
+            if (Ui.Button("Reset all physics to VRoid's defaults", 270)) { ph.ResetAllSettings(); Features.Colliders.ResetSettings(); }
             if (Ui.Button("Reset physics (if something looks stuck)", 270)) ph.ResetAll();
             DrawClothPhysics();
+            DrawColliders();
             foreach (var (cat, label) in PhysicsTuning.Categories)
             {
                 Ui.BeginRow(130);
@@ -294,6 +295,35 @@ namespace VRoidPlus
                     if (!Mathf.Approximately(nv, v)) ph.Set(cat, p, nv);
                 }
             }
+        }
+
+        private void DrawColliders()
+        {
+            var col = Features.Colliders;
+            Ui.BeginRow(130);
+            Ui.Label("Fitted body collisions" + (col.IsDefault ? "" : "  (changed)"), Ui.Bold);
+            if (Ui.Button("Reset to default", 126)) col.ResetSettings();
+            Ui.EndRow();
+            Hint("Replaces VRoid's rough body colliders with ones fitted to the body's shape (including the body sliders and thigh squish), so skirts, ties and hair run into the body instead of passing through it. Used in photo mode, exports and VRoid Hub uploads. Saved with the .vroid file.");
+            Hint("Status: " + col.Info);
+            foreach (var (id, label, _) in BodyColliders.Cats)
+            {
+                var on = col.IsOn(id);
+                var nn = Ui.Toggle(on, "Use for " + label);
+                if (nn != on) col.SetOn(id, nn);
+            }
+            Ui.BeginRow(110);
+            Ui.Label("Fit (bigger = keeps clothes further out)", Ui.Wrap, 170);
+            var f = Ui.Slider(col.Fit, 0.8f, 1.3f);
+            Ui.Label($"{f * 100:F0}%", Ui.Wrap, 48);
+            if (Ui.Button("Reset", 52)) f = 1f;
+            Ui.EndRow();
+            f = Mathf.Round(f * 100f) / 100f;
+            if (!Mathf.Approximately(f, col.Fit)) col.SetFit(f);
+            Ui.BeginRow(190);
+            Ui.Label("Detail (more spheres = closer fit, a little more physics work)", Ui.Wrap);
+            if (Ui.Button("Detail: " + BodyColliders.DetailLabels[col.Detail], 186)) col.SetDetail((col.Detail + 1) % 3);
+            Ui.EndRow();
         }
 
         private float _clothListTime;

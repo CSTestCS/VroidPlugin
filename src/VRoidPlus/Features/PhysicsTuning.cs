@@ -161,6 +161,22 @@ namespace VRoidPlus
         }
 
         /// <summary>Category from the names of the bones a spring moves (VRoid names: J_Sec_*Skirt*, HairJoint-*, J_Sec_*Bust*).</summary>
+        public static string CategoryOf(object spring)
+        {
+            _type ??= ReflectionPath.FindType("VRM.VRMSpringBone");
+            _pRoots ??= _type?.GetProperty("RootBones");
+            return Categorize(spring);
+        }
+
+        /// <summary>Re-initialises a spring after another feature changed it (from its resting shape, if known).</summary>
+        public void Resetup(Component c)
+        {
+            if (_springs.TryGetValue(c.GetInstanceID(), out var sp)) { RestoreAndSetup(sp); return; }
+            _type ??= ReflectionPath.FindType("VRM.VRMSpringBone");
+            var w = Compat.CastTo(c, _type);
+            w?.GetType().GetMethods().FirstOrDefault(m => m.Name == "Setup" && m.GetParameters().Length == 1)?.Invoke(w, new object[] { true });
+        }
+
         private static string Categorize(object spring)
         {
             var names = new List<string>();
