@@ -52,6 +52,29 @@ namespace VRoidPlus
         }
         private const int MaxDataLines = 200_000;
 
+        private static string UnityLogPath()
+        {
+            try
+            {
+                var p = typeof(Application).GetProperty("consoleLogPath")?.GetValue(null) as string;
+                if (!string.IsNullOrEmpty(p) && File.Exists(p)) return p;
+            }
+            catch { }
+            try
+            {
+                // %USERPROFILE%\AppData\LocalLow\<company>\<product>\Player.log
+                var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                var low = Path.Combine(Path.GetDirectoryName(local) ?? "", "LocalLow");
+                if (!Directory.Exists(low)) return null;
+                foreach (var d in Directory.GetDirectories(low))
+                    foreach (var app in Directory.GetDirectories(d))
+                        if (app.IndexOf("VRoid", StringComparison.OrdinalIgnoreCase) >= 0 && File.Exists(Path.Combine(app, "Player.log")))
+                            return Path.Combine(app, "Player.log");
+            }
+            catch { }
+            return null;
+        }
+
         public static string Capture()
         {
             var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
@@ -69,6 +92,15 @@ namespace VRoidPlus
             Section(notes, "files", () =>
             {
                 CopyShared(Path.Combine(BepInEx.Paths.BepInExRootPath, "LogOutput.log"), Path.Combine(dir, "LogOutput.log"));
+                // Unity's own log (VRoid's errors, e.g. when a screen change fails), and the previous run's.
+                var unityLog = UnityLogPath();
+                if (unityLog != null)
+                {
+                    CopyShared(unityLog, Path.Combine(dir, "Player.log"));
+                    var prev = Path.Combine(Path.GetDirectoryName(unityLog) ?? "", "Player-prev.log");
+                    if (File.Exists(prev)) CopyShared(prev, Path.Combine(dir, "Player-prev.log"));
+                }
+                else notes.AppendLine("Player.log: not found");
                 foreach (var f in new[] { "settings.json", "mapping.json", "hair-anchors.json", "accessory-anchors.json" })
                     if (File.Exists(Path.Combine(Plugin.DataDir, f))) File.Copy(Path.Combine(Plugin.DataDir, f), Path.Combine(dir, f), true);
             });

@@ -143,8 +143,68 @@ namespace VRoidPlus
 
         // ------------------------------------------------------------------ update
 
+        // ------------------------------------------------------------------ VRoid's screens
+        // VRoid copies photo mode's model when it opens the export/upload screen (its preview) and rebuilds things
+        // when that screen or photo mode closes. Extra bones and re-skinned meshes there broke that step (the
+        // untextured model and "Now loading 0%" when going back to the editor), so the chains are only on the model
+        // while photo mode itself is shown, and for the moment of an actual export.
+
+        private bool _inExportScreen, _outside;
+        private float _pausedUntil, _exportUntil;
+        private int _leftModel;
+
+        private bool Blocked => _inExportScreen || _outside || Time.unscaledTime < _pausedUntil;
+
+        /// <summary>Takes every chain off photo mode's model now (the mesh gets its own bones and weights back).</summary>
+        public void Release(string why)
+        {
+            int n = 0;
+            foreach (var b in _built.Values)
+            {
+                if (b.OrigBones == null && b.Created.Count == 0) continue;
+                // Out of the model this frame (Destroy only happens at the end of the frame).
+                foreach (var go in b.Created) if (go != null) { try { go.SetActive(false); go.transform.SetParent(null, false); } catch { } }
+                Undo(b);
+                n++;
+            }
+            _built.Clear();
+            _ownSprings.Clear();
+            _exportUntil = 0;
+            if (n > 0) Plugin.Logger.LogInfo($"Cloth physics: took the chains off {n} item{(n == 1 ? "" : "s")} ({why})");
+        }
+
+        public void EnterExportScreen() { Release("export/upload screen opening"); _inExportScreen = true; }
+        public void LeaveExportScreen() { Release("export/upload screen closing"); _inExportScreen = false; _pausedUntil = Time.unscaledTime + 3f; }
+        public void LeavePhotoMode()
+        {
+            Release("photo mode closing");
+            _outside = true;
+            var photo = Avatar.AllHumanoids().FirstOrDefault(a => a != null && a.gameObject.name == "PhotoBoothModel");
+            _leftModel = photo != null ? photo.GetInstanceID() : 0;
+        }
+        public void EnterPhotoMode() { _outside = false; _inExportScreen = false; _pausedUntil = Time.unscaledTime + 1f; }
+
+        /// <summary>An export/upload starts from <paramref name="model"/>: chains on it until the file is written.</summary>
+        public string BuildForExportStart(GameObject model)
+        {
+            var r = BuildForExport(model);
+            _exportUntil = Time.unscaledTime + 180f;
+            return r;
+        }
+
+        /// <summary>The export wrote its file: take the chains off again shortly.</summary>
+        public void ExportWritten() { if (_exportUntil > 0) _exportUntil = Math.Min(_exportUntil, Time.unscaledTime + 2f); }
+
         public void Update()
         {
+            if (_exportUntil > 0 && Time.unscaledTime > _exportUntil && (_inExportScreen || _outside)) Release("export finished");
+            if (_outside && _leftModel != 0)
+            {
+                // Fallback if the "photo mode opened" hook is missed: a new photo mode model means it's open again.
+                var photo = Avatar.AllHumanoids().FirstOrDefault(a => a != null && a.gameObject.name == "PhotoBoothModel");
+                if (photo != null && photo.GetInstanceID() != _leftModel) { _outside = false; _pausedUntil = Time.unscaledTime + 1f; }
+            }
+            if (Blocked) return;
             if (Time.unscaledTime < _next) return;
             _next = Time.unscaledTime + 0.5f;
 
@@ -366,7 +426,7 @@ namespace VRoidPlus
             // Names follow VRoid's physics bones (e.g. "<item>.transferable_J_Sec_R_SkirtSide1", "..._end"), so
             // apps that look for VRoid's physics bones recognise them in exported VRMs.
             var part = rule.Kind == "hanging" ? "Tie" : rule.Kind == "hem" ? "TopsHem" : "Skirt";
-            var prefix = ItemPrefix(bones);
+            var prefix = ItemPrefix(bones, weights);
             var chainNames = new string[N];
             var used = new Dictionary<string, int>();
             for (int k = 0; k < N; k++)
@@ -485,9 +545,18 @@ namespace VRoidPlus
         /// The item-id prefix VRoid gives every bone of an item ("&lt;itemId&gt;.transferable_"), taken from the
         /// mesh's existing bones, so the new bones look exactly like VRoid's own in exported VRMs.
         /// </summary>
-        private static string ItemPrefix(Transform[] bones)
+        private static string ItemPrefix(Transform[] bones, BoneWeight[] weights)
         {
             const string marker = ".transferable_";
+            // The item's own bones: the ones its vertices are weighted to most (the bone list holds every item's
+            // bones, so the first one is usually another item's, e.g. hair).
+            var use = new int[bones.Length];
+            void Add(int i, float w) { if (w > 0 && i >= 0 && i < use.Length) use[i]++; }
+            foreach (var w in weights) { Add(w.boneIndex0, w.weight0); Add(w.boneIndex1, w.weight1); Add(w.boneIndex2, w.weight2); Add(w.boneIndex3, w.weight3); }
+            int best = -1;
+            for (int i = 0; i < bones.Length; i++)
+                if (use[i] > 0 && bones[i] != null && bones[i].name.IndexOf(marker, StringComparison.Ordinal) > 0 && (best < 0 || use[i] > use[best])) best = i;
+            if (best >= 0) { var n = bones[best].name; return n.Substring(0, n.IndexOf(marker, StringComparison.Ordinal) + marker.Length); }
             foreach (var b in bones)
             {
                 if (b == null) continue;

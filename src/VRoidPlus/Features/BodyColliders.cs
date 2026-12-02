@@ -308,9 +308,19 @@ namespace VRoidPlus
             _applied.Clear();
         }
 
+        private bool _held;
+
+        /// <summary>VRoid's export/upload screen is open or photo mode is closing: VRoid's own collisions only
+        /// (VRoid copies the model's physics there; the fitted ones still go into exported files).</summary>
+        public void Hold(bool on)
+        {
+            if (on) { Suspend(0f); _held = true; }
+            else { _held = false; _suspendUntil = Time.unscaledTime + 1f; }
+        }
+
         public void Update()
         {
-            if (Time.unscaledTime < _suspendUntil) return;
+            if (_held || Time.unscaledTime < _suspendUntil) return;
             if (Time.unscaledTime < _next) return;
             _next = Time.unscaledTime + 0.5f;
             _springType ??= ReflectionPath.FindType("VRM.VRMSpringBone");

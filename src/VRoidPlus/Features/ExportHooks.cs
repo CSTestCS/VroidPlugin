@@ -62,6 +62,17 @@ namespace VRoidPlus
             Hook("VRM.VRMExporter", "Export", m => m.IsStatic && TakesGo(m, "go"), nameof(ExportGoPrefix), null, "VRM 0.x export");
             Hook("UniGLTF.gltfExporter", "Prepare", m => TakesGo(m, "go"), nameof(ExportGoPrefix), null, "glTF prepare");
             Hook("UniVRM10.ModelExporter", "Export", m => !m.IsStatic && TakesGo(m, "root"), nameof(ModelExportPrefix), null, "VRM 1.0 export");
+            // VRoid's screens: photo mode's model is left as VRoid made it whenever VRoid copies or rebuilds it.
+            const string Photo = "VRoidStudio.GUI.AvatarEditor.PhotoBooth.PhotoBoothViewModel";
+            Hook(Photo, "OnEnterExportEditMode", m => m.GetParameters().Length == 0, nameof(EnterExportPrefix), null, "export screen open");
+            Hook(Photo, "OnEnterUploadEditMode", m => m.GetParameters().Length == 0, nameof(EnterExportPrefix), null, "upload screen open");
+            Hook(Photo, "OnLeaveExportEditMode", m => m.GetParameters().Length == 0, nameof(LeaveExportPrefix), null, "export screen close");
+            Hook(Photo, "OnLeaveUploadEditMode", m => m.GetParameters().Length == 0, nameof(LeaveExportPrefix), null, "upload screen close");
+            Hook(Photo, "OnEditorWindowModeLeave", m => m.GetParameters().Length == 0, nameof(LeavePhotoPrefix), null, "photo mode close");
+            Hook(Photo, "OnEditorWindowModeEnter", m => m.GetParameters().Length == 0, null, nameof(EnterPhotoPostfix), "photo mode open");
+            // The export itself starts from photo mode's model: the chains go on it for that moment.
+            Hook("VRoidStudio.Exporter.VRoidStudioExportUtil", "ExportAsVRM0", m => TakesGo(m, "targetGameObject"), nameof(ExportStartPrefix), null, "export start (0.x)");
+            Hook("VRoidStudio.Exporter.VRoidStudioExportUtil", "ExportAsVRM1", m => TakesGo(m, "targetGameObject"), nameof(ExportStartPrefix), null, "export start (1.0)");
 #if IL2CPP
             // The file: the 0.x file as it's written, and the 1.0 file the conversion produces.
             Hook("UniGLTF.ExportingGltfData", "ToGlbBytes", m => m.GetParameters().Length == 0, null, nameof(BytesPostfix), "file write");
@@ -69,6 +80,41 @@ namespace VRoidPlus
 #endif
             Info = string.Join(", ", notes);
             Plugin.Logger.LogInfo("Export hooks: " + Info);
+        }
+
+        private static void EnterExportPrefix()
+        {
+            Plugin.Logger.LogInfo("VRoid: export/upload screen opening");
+            Safe.Run("Export screen open", () => { Features.Cloth.EnterExportScreen(); Features.Colliders.Hold(true); });
+        }
+
+        private static void LeaveExportPrefix()
+        {
+            Plugin.Logger.LogInfo("VRoid: export/upload screen closing");
+            Safe.Run("Export screen close", () => { Features.Cloth.LeaveExportScreen(); Features.Colliders.Hold(false); });
+        }
+
+        private static void LeavePhotoPrefix()
+        {
+            Plugin.Logger.LogInfo("VRoid: photo mode closing");
+            Safe.Run("Photo mode close", () => { Features.Cloth.LeavePhotoMode(); Features.Colliders.Hold(true); });
+        }
+
+        private static void EnterPhotoPostfix()
+        {
+            Plugin.Logger.LogInfo("VRoid: photo mode opened");
+            Safe.Run("Photo mode open", () => { Features.Cloth.EnterPhotoMode(); Features.Colliders.Hold(false); });
+        }
+
+        // VRoidStudioExportUtil.ExportAsVRM0/1(viewModel, GameObject targetGameObject, ...): photo mode's model.
+        private static void ExportStartPrefix(GameObject targetGameObject)
+        {
+            if (targetGameObject == null) return;
+            Safe.Run("Export start", () =>
+            {
+                var r = Features.Cloth.BuildForExportStart(targetGameObject);
+                Plugin.Logger.LogInfo($"Export starting from '{targetGameObject.name}': {r}");
+            });
         }
 
         // ModelExporter.Export(GltfExportSettings settings, INativeArrayManager arrayManager, GameObject root)
@@ -125,6 +171,7 @@ namespace VRoidPlus
                 if (__result == null) return;
                 // Not during a real export (VRoid also writes VRM data for its own use): leave it alone.
                 if (DateTime.UtcNow > _armedUntil) return;
+                Safe.Run("Export written", Features.Cloth.ExportWritten);
                 var spec = Features.Colliders.ExportSpec();
                 if (ClothPhysics.ChainRoots.Count == 0 && spec.Spheres.Count == 0) return;
                 var bytes = ToManaged(__result);
