@@ -606,7 +606,7 @@ namespace VRoidPlus
             Header("Nose");
             Ui.BeginRow(110);
             Ui.Label("Round nose tip", Ui.Wrap, 150);
-            var nr = Ui.Slider(body.NoseRound, 0f, 1f);
+            var nr = Ui.Slider(body.NoseRound, 0f, BodySliders.NoseMax);
             Ui.Label($"{nr * 100:F0}%", Ui.Wrap, 48);
             if (Ui.Button("Reset", 52)) nr = 0f;
             Ui.EndRow();
@@ -614,13 +614,13 @@ namespace VRoidPlus
             if (!Mathf.Approximately(nr, body.NoseRound)) { body.SetNoseRound(nr); changed = true; }
             Ui.BeginRow(110);
             Ui.Label("Inflate nose tip", Ui.Wrap, 150);
-            var ni = Ui.Slider(body.NoseInflate, 0f, 1f);
+            var ni = Ui.Slider(body.NoseInflate, 0f, BodySliders.NoseMax);
             Ui.Label($"{ni * 100:F0}%", Ui.Wrap, 48);
             if (Ui.Button("Reset", 52)) ni = 0f;
             Ui.EndRow();
             ni = Mathf.Round(ni * 100f) / 100f;
             if (!Mathf.Approximately(ni, body.NoseInflate)) { body.SetNoseInflate(ni); changed = true; }
-            Hint("    0% = VRoid's own pointed tip. Round gives the tip a softer cap; Inflate swells the tip into a ball. Both at 100% make a nearly spherical tip. The bridge, nostrils and lips stay as they are.");
+            Hint("    0% = VRoid's own pointed tip. Round gives the tip a softer cap; Inflate swells the tip into a ball. Both at 100% make a nearly spherical tip; up to 300% for exaggerated noses. The bridge, nostrils and lips stay as they are.");
             if (body.NoseRound > 0f || body.NoseInflate > 0f) Hint("    Status: " + body.NoseInfo);
 
             Header("Feet");
