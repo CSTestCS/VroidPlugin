@@ -621,6 +621,7 @@ namespace VRoidPlus
             ni = Mathf.Round(ni * 100f) / 100f;
             if (!Mathf.Approximately(ni, body.NoseInflate)) { body.SetNoseInflate(ni); changed = true; }
             Hint("    0% = VRoid's own pointed tip. Round gives the tip a softer cap; Inflate swells the tip into a ball. Both at 100% make a nearly spherical tip. The bridge, nostrils and lips stay as they are.");
+            if (body.NoseRound > 0f || body.NoseInflate > 0f) Hint("    Status: " + body.NoseInfo);
 
             Header("Feet");
             var feet = Features.Feet;

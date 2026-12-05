@@ -176,13 +176,14 @@ namespace VRoidPlus
         /// that lie inside it are pushed out onto it (blended out over a little more than its size), so the
         /// sharp tip becomes a rounded cap. Works on the un-reshaped face, in mesh space.
         /// </summary>
-        private static Vector3[] NoseOffsets(Vector3[] verts, Transform[] bones, Matrix4x4[] bind, Rig rig, float amount, float inflate)
+        private Vector3[] NoseOffsets(Vector3[] verts, Transform[] bones, Matrix4x4[] bind, Rig rig, float amount, float inflate)
         {
             var head = rig.Bone(HumanBodyBones.Head);
-            if (head == null || (amount <= 0f && inflate <= 0f)) return null;
+            if (head == null) { NoseInfo = "the model has no head bone"; return null; }
+            if (amount <= 0f && inflate <= 0f) return null;
             int hi = Array.IndexOf(bones, head);
             if (hi < 0) { var id = head.GetInstanceID(); for (int i = 0; i < bones.Length; i++) if (bones[i] != null && bones[i].GetInstanceID() == id) { hi = i; break; } }
-            if (hi < 0) return null;
+            if (hi < 0) { NoseInfo = "the face mesh isn't skinned to the head bone"; return null; }
             var toMesh = bind[hi].inverse;      // head-local -> mesh space
             var origin = toMesh.MultiplyPoint3x4(Vector3.zero);
             Vector3 Dir(Vector3 world) => (toMesh.MultiplyPoint3x4(head.InverseTransformDirection(world)) - origin).normalized;
@@ -195,9 +196,21 @@ namespace VRoidPlus
             var le = rig.Bone(HumanBodyBones.LeftEye); var re = rig.Bone(HumanBodyBones.RightEye);
             if (le != null && re != null) eyeH = Vector3.Dot((Pt(le.position) + Pt(re.position)) * 0.5f, up);
             float midX = Vector3.Dot(origin, right);
-            // The tip: walking down the face's centre line from the eyes, the first peak (the bridge rises to it,
-            // then the line falls back under the nose). Not simply the most forward point: on some faces the
-            // upper lip sticks out further than the nose.
+            // Where to look: between VRoid's nose helper bones (top of the bridge .. under the nose) when the
+            // face has them, so neither the brow nor the upper lip can be taken for the tip. Otherwise from a
+            // little above the eyes down to the head joint.
+            float hiH = eyeH + 0.02f, loH = headH - 0.01f;
+            string how = "eye height";
+            Transform Named(string n) { foreach (var b in bones) if (b != null && b.name == n) return b; return null; }
+            var noseUnder = Named("J_Adj_C_FaceNoseUnder");
+            float t = float.MinValue;
+            for (int n = 1; n <= 4; n++) { var b = Named("J_Adj_C_FaceNoseTop" + n); if (b != null) t = Math.Max(t, Vector3.Dot(Pt(b.position), up)); }
+            if (t > float.MinValue && noseUnder != null)
+            {
+                float u = Vector3.Dot(Pt(noseUnder.position), up);
+                if (t > u + 0.003f) { hiH = t + 0.003f; loH = u - 0.004f; how = "nose bones"; }
+            }
+            // Walk down the centre line: past the dip at the top of the bridge, the first peak is the tip.
             const float bin = 0.002f;
             var bins = new Dictionary<int, int>();
             for (int v = 0; v < verts.Length; v++)
@@ -205,18 +218,31 @@ namespace VRoidPlus
                 var p = verts[v];
                 if (Math.Abs(Vector3.Dot(p, right) - midX) > 0.004f) continue;
                 float h = Vector3.Dot(p, up);
-                if (h < headH - 0.01f || h > eyeH - 0.005f) continue;
-                int k = (int)((eyeH - h) / bin);
+                if (h < loH || h > hiH) continue;
+                int k = (int)((hiH - h) / bin);
                 if (!bins.TryGetValue(k, out var cur) || Vector3.Dot(p, fwd) > Vector3.Dot(verts[cur], fwd)) bins[k] = v;
             }
             int tipI = -1;
-            foreach (var k in bins.Keys.OrderBy(x => x))
+            if (how == "nose bones")
             {
-                int v = bins[k];
-                if (tipI < 0 || Vector3.Dot(verts[v], fwd) > Vector3.Dot(verts[tipI], fwd)) tipI = v;
-                else if (Vector3.Dot(verts[v], fwd) < Vector3.Dot(verts[tipI], fwd) - 0.002f) break;
+                // The band holds only the nose: its most forward centre-line point is the tip.
+                foreach (var v in bins.Values) if (tipI < 0 || Vector3.Dot(verts[v], fwd) > Vector3.Dot(verts[tipI], fwd)) tipI = v;
             }
-            if (tipI < 0) return null;
+            else
+            {
+                // From above the eyes: follow the profile down to the dip at the top of the bridge, then take the
+                // first peak after it has risen at least 2 mm (stop once it falls 2 mm below that peak).
+                float dip = float.MaxValue; bool rising = false;
+                foreach (var k in bins.Keys.OrderBy(x => x))
+                {
+                    int v = bins[k];
+                    float f = Vector3.Dot(verts[v], fwd);
+                    if (!rising) { if (f < dip) dip = f; else if (f > dip + 0.002f) { rising = true; tipI = v; } continue; }
+                    if (f > Vector3.Dot(verts[tipI], fwd)) tipI = v;
+                    else if (f < Vector3.Dot(verts[tipI], fwd) - 0.002f) break;
+                }
+            }
+            if (tipI < 0) { NoseInfo = $"no nose tip found ({how}, {bins.Count} centre-line rows)"; return null; }
             var tip = verts[tipI];
             float scale = Mathf.Clamp((tip - origin).magnitude / 0.1135f, 0.5f, 2f);   // relative to a typical VRoid head
             var off = new Vector3[verts.Length];
@@ -260,8 +286,12 @@ namespace VRoidPlus
                     off[v] += (c + r / dist * rb - p) * (inflate * (0.3f + 0.7f * h));
                 }
             }
+            int moved = 0; foreach (var o in off) if (o.sqrMagnitude > 1e-12f) moved++;
+            NoseInfo = $"tip found by {how} at {Vector3.Dot(tip, up) - headH:F3} m above the head joint, {Vector3.Dot(tip - origin, fwd):F3} m forward; {moved} vertices moved (round {amount:P0}, inflate {inflate:P0}), mesh {verts.Length} vertices";
             return off;
         }
+
+        public string NoseInfo = "not used";
 
         public static readonly Dictionary<string, float> BulgeDefaults = new()
         {

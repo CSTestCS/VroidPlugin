@@ -110,7 +110,9 @@ namespace VRoidPlus
                     {
                         // Butt: the spring's deflection only (the driver hangs on the thigh, so a swinging leg
                         // sets it wobbling; the bone itself stays on the pelvis and never follows the leg).
-                        bone.localRotation = Mul(rest, d);
+                        // Softly limited to about 2 cm of travel at the bone's reach: a violent swing would
+                        // otherwise slide the cheek far round the curve of the body and flatten it.
+                        bone.localRotation = Mul(rest, SoftLimit(d, ButtTravel / Jiggle.ButtReach));
                         continue;
                     }
                     // Thigh: its twist about Y only, limited.
@@ -119,6 +121,20 @@ namespace VRoidPlus
                     ang = Math.Clamp(ang * gain, -max, max);
                     bone.localRotation = Mul(rest, new Quaternion(0f, (float)Math.Sin(ang / 2), 0f, (float)Math.Cos(ang / 2)));
                 }
+        }
+
+        /// <summary>How far (m) the butt bone's tip may swing, at most; reached smoothly (tanh).</summary>
+        public const float ButtTravel = 0.02f;
+
+        private static Quaternion SoftLimit(Quaternion d, float lim)
+        {
+            if (d.w < 0f) d = new Quaternion(-d.x, -d.y, -d.z, -d.w);
+            float s = (float)Math.Sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+            if (s < 1e-6f) return d;
+            float ang = 2f * (float)Math.Atan2(s, d.w);
+            float a2 = lim * (float)Math.Tanh(ang / lim);
+            float k = (float)Math.Sin(a2 / 2) / s;
+            return new Quaternion(d.x * k, d.y * k, d.z * k, (float)Math.Cos(a2 / 2));
         }
 
         private static Quaternion Conj(Quaternion q) => new(-q.x, -q.y, -q.z, q.w);

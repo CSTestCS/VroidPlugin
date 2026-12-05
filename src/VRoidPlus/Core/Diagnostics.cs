@@ -155,6 +155,9 @@ namespace VRoidPlus
             sb.AppendLine("== Body sliders");
             sb.AppendLine("  " + Features.Body.LastInfo);
             sb.AppendLine("  models: " + Features.Body.ModelsInfo);
+            sb.AppendLine("  nose: " + Features.Body.NoseInfo);
+            sb.AppendLine("  feet: " + Features.Feet.Status);
+            sb.AppendLine("  jiggle: " + Features.Jiggle.Status);
             sb.AppendLine("  fitted collisions: " + Features.Colliders.Info);
             sb.AppendLine("  export hooks: " + ExportHooks.Info);
             sb.AppendLine("  last export: " + ExportHooks.LastExport);
