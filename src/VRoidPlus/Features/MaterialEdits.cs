@@ -21,10 +21,18 @@ namespace VRoidPlus
 
         public MaterialRule RuleFor(string key) => Rules.FirstOrDefault(r => r.Key == key);
 
+        /// <summary>The rule a material follows: its own, or (settings saved before 0.1.46) its name's shared one.</summary>
+        public MaterialRule Effective(string key) => RuleFor(key) ?? (MaterialRule.BaseOf(key) is string b && b != key ? RuleFor(b) : null);
+
         public MaterialRule Ensure(string key)
         {
             var r = RuleFor(key);
-            if (r == null) Rules.Add(r = new MaterialRule { Key = key });
+            if (r == null)
+            {
+                // Starting from the shared rule of older settings, so editing one copy doesn't reset it.
+                var shared = Effective(key);
+                Rules.Add(r = shared != null ? shared.CopyAs(key) : new MaterialRule { Key = key });
+            }
             return r;
         }
 
@@ -71,18 +79,114 @@ namespace VRoidPlus
             foreach (var o in list) if (o is Material m && m != null) yield return m;
         }
 
+        /// <summary>
+        /// Every material of a model with its key. VRoid gives all the materials of one item the same name (a
+        /// one-piece's four parts are all "..._Onepiece_00_CLOTH", each with its own texture), and only numbers
+        /// them _01, _02, ... when it writes the file. So a name used by several materials gets a number per
+        /// material: "mat:name#2". The number follows the main texture once seen (TexOrder), else the order
+        /// the materials come in.
+        /// </summary>
+        public static List<(Material mat, string key, string label)> Keyed(GameObject model)
+        {
+            var mats = new List<Material>();
+            var seen = new HashSet<int>();
+            foreach (var r in model.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+                if (r != null)
+                    foreach (var m in MaterialsOf(r))
+                        if (seen.Add(m.GetInstanceID())) mats.Add(m);
+            var res = new List<(Material, string, string)>();
+            foreach (var g in mats.GroupBy(m => MaterialRule.KeyOfName(m.name)))
+            {
+                var list = g.ToList();
+                if (list.Count == 1) { res.Add((list[0], g.Key, g.Key.Substring(4))); continue; }
+                var order = TexOrder.TryGetValue(g.Key, out var o) ? o : null;
+                var used = new HashSet<int>();
+                var num = new int[list.Count];
+                // Numbers already tied to a texture first, then the rest in order.
+                if (order != null)
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        var t = MainTexName(list[i]);
+                        int at = t == null ? -1 : order.IndexOf(t);
+                        if (at >= 0 && used.Add(at + 1)) num[i] = at + 1;
+                    }
+                int next = 1;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    if (num[i] != 0) continue;
+                    while (used.Contains(next)) next++;
+                    num[i] = next; used.Add(next);
+                }
+                // Remember which texture has which number (so photo mode, the editor and exports agree).
+                var tie = order ?? new List<string>();
+                for (int i = 0; i < list.Count; i++)
+                {
+                    var t = MainTexName(list[i]);
+                    if (t == null || tie.Contains(t)) continue;
+                    while (tie.Count < num[i]) tie.Add(null);
+                    if (tie[num[i] - 1] == null) tie[num[i] - 1] = t;
+                }
+                TexOrder[g.Key] = tie;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    var t = MainTexName(list[i]);
+                    res.Add((list[i], g.Key + "#" + num[i], $"{g.Key.Substring(4)}  (part {num[i]} of {list.Count}{(string.IsNullOrEmpty(t) ? "" : ", texture " + t)})"));
+                }
+            }
+            return res;
+        }
+
+        /// <summary>Per shared name: which main texture is number 1, 2, ... (by texture name).</summary>
+        private static readonly Dictionary<string, List<string>> TexOrder = new();
+
+        private static string MainTexName(Material m)
+        {
+            try
+            {
+                var t = m.HasProperty("_MainTex") ? m.GetTexture("_MainTex") : null;
+                return t != null && !string.IsNullOrEmpty(t.name) ? t.name : null;
+            }
+            catch { return null; }
+        }
+
         /// <summary>The model's materials by key, with a readable label.</summary>
         public static List<(string key, string label)> List(Animator model)
         {
             var res = new Dictionary<string, string>();
-            foreach (var r in model.GetComponentsInChildren<SkinnedMeshRenderer>(true))
-                if (r != null)
-                    foreach (var m in MaterialsOf(r))
-                    {
-                        var key = MaterialRule.KeyOfName(m.name);
-                        if (!res.ContainsKey(key)) res[key] = key.Substring(4);
-                    }
+            foreach (var (_, key, label) in Keyed(model.gameObject))
+                if (!res.ContainsKey(key)) res[key] = label;
             return res.OrderBy(kv => kv.Value).Select(kv => (kv.Key, kv.Value)).ToList();
+        }
+
+        // ------------------------------------------------------------------ exports
+
+        private readonly List<(Material mat, string name)> _renamed = new();
+
+        /// <summary>
+        /// Before VRoid writes a model: materials sharing a name are renamed the way VRoid itself numbers them
+        /// in the file (name_01, name_02, ...), but with our numbers, so the file's names say which part is which.
+        /// Put back with RestoreNames once the file is written.
+        /// </summary>
+        public void TagForExport(GameObject root)
+        {
+            RestoreNames();
+            if (root == null) return;
+            foreach (var (m, key, _) in Keyed(root))
+            {
+                int hash = key.LastIndexOf('#');
+                if (hash < 0 || !int.TryParse(key.Substring(hash + 1), out var n)) continue;
+                var old = m.name;
+                var baseName = key.Substring(4, hash - 4);
+                m.name = baseName + "_" + n.ToString("D2") + (old.EndsWith(" (Instance)", StringComparison.Ordinal) ? " (Instance)" : "");
+                _renamed.Add((m, old));
+            }
+            if (_renamed.Count > 0) Plugin.Logger.LogInfo($"Materials: numbered {_renamed.Count} materials that share a name for the export");
+        }
+
+        public void RestoreNames()
+        {
+            foreach (var (m, name) in _renamed) try { if (m != null) m.name = name; } catch { }
+            _renamed.Clear();
         }
 
         // ------------------------------------------------------------------ photo mode preview
@@ -114,18 +218,17 @@ namespace VRoidPlus
         {
             if (Time.unscaledTime < _next) return;
             _next = Time.unscaledTime + 0.5f;
+            if (_renamed.Count > 0) return;   // an export is being written with numbered names
             foreach (var k in _orig.Where(kv => kv.Value.Mat == null).Select(kv => kv.Key).ToList()) _orig.Remove(k);
             var photo = Avatar.AllHumanoids().Where(a => a != null && a.gameObject.name == "PhotoBoothModel").ToList();
             if (photo.Count == 0) { Info = Rules.Any(r => !r.IsEmpty) ? "shown in photo mode and in exports" : "nothing changed"; return; }
             int shown = 0;
             var errors = new List<string>();
             foreach (var model in photo)
-                foreach (var r in model.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+                foreach (var (m, key, _) in Keyed(model.gameObject))
                 {
-                    if (r == null) continue;
-                    foreach (var m in MaterialsOf(r))
                     {
-                        var rule = RuleFor(MaterialRule.KeyOfName(m.name));
+                        var rule = Effective(key);
                         var id = m.GetInstanceID();
                         _orig.TryGetValue(id, out var o);
                         var want = rule == null || rule.IsEmpty ? null : rule.Signature;

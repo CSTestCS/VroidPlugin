@@ -32,6 +32,34 @@ namespace VRoidPlus
             $"{Opacity:F3}|{Glow:F3}|{string.Join(",", GlowColor.Select(c => c.ToString("F3")))}|{Shine:F3}|{string.Join(",", ShineColor.Select(c => c.ToString("F3")))}|" +
             $"{Rim:F3}|{string.Join(",", RimColor.Select(c => c.ToString("F3")))}|{OpacityMask}|{GlowMask}|{ShineMask}";
 
+        /// <summary>"mat:name#2" -> "mat:name" (the key every copy of a shared name had before 0.1.46).</summary>
+        public static string BaseOf(string key)
+        {
+            int h = key.LastIndexOf('#');
+            return h > 4 ? key.Substring(0, h) : key;
+        }
+
+        public MaterialRule CopyAs(string key) => new MaterialRule
+        {
+            Key = key, Opacity = Opacity, Glow = Glow, GlowColor = (float[])GlowColor.Clone(), Shine = Shine, ShineColor = (float[])ShineColor.Clone(),
+            Rim = Rim, RimColor = (float[])RimColor.Clone(), OpacityMask = OpacityMask, GlowMask = GlowMask, ShineMask = ShineMask,
+        };
+
+        /// <summary>
+        /// The rule for a material in an exported file. VRoid writes the copies of a shared name as name_01,
+        /// name_02, ...: those are "mat:name#1", "#2", ... (or the shared "mat:name" rule of older settings).
+        /// </summary>
+        public static MaterialRule ForFileName(IEnumerable<MaterialRule> rules, string fileName)
+        {
+            var key = KeyOfName(fileName);
+            var r = rules.FirstOrDefault(x => x.Key == key);
+            if (r != null) return r;
+            var m = System.Text.RegularExpressions.Regex.Match(key, @"^(.*)_(\d{2,3})$");
+            if (!m.Success) return null;
+            int n = int.Parse(m.Groups[2].Value);
+            return rules.FirstOrDefault(x => x.Key == m.Groups[1].Value + "#" + n) ?? rules.FirstOrDefault(x => x.Key == m.Groups[1].Value);
+        }
+
         public static string KeyOfName(string materialName)
         {
             var m = (materialName ?? "").Replace(" (Instance)", "").Replace("(Clone)", "").Trim();
@@ -72,7 +100,7 @@ namespace VRoidPlus
             {
                 if (mats[i] is not JsonObject m) continue;
                 var key = MaterialRule.KeyOfName((string)m["name"]);
-                var rule = active.FirstOrDefault(r => r.Key == key);
+                var rule = MaterialRule.ForFileName(active, (string)m["name"]);
                 if (rule == null) continue;
                 var p0 = vrm0Props?.OfType<JsonObject>().FirstOrDefault(x => MaterialRule.KeyOfName((string)x["name"]) == key);
                 try { ApplyOne(ctx, m, p0, rule, notes); done++; }

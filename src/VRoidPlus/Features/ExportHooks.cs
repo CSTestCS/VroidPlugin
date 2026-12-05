@@ -91,7 +91,7 @@ namespace VRoidPlus
         private static void LeaveExportPrefix()
         {
             Plugin.Logger.LogInfo("VRoid: export/upload screen closing");
-            Safe.Run("Export screen close", () => { Features.Cloth.LeaveExportScreen(); Features.Colliders.Hold(false); });
+            Safe.Run("Export screen close", () => { Features.Cloth.LeaveExportScreen(); Features.Colliders.Hold(false); Features.Materials.RestoreNames(); });
         }
 
         private static void LeavePhotoPrefix()
@@ -146,6 +146,7 @@ namespace VRoidPlus
                 // Shape first (the clothing chains change skin weights, the shape is made with VRoid's weights).
                 Safe.Run("Export feet", () => Features.Feet.ApplyTo(root));   // before the reshape, so the toe foot gets it too
                 Safe.Run("Export reshape", () => Features.Body.ReshapeForExport(root));
+                Safe.Run("Export material names", () => Features.Materials.TagForExport(root));
                 string cloth = "";
                 Safe.Run("Export clothing physics", () => cloth = Features.Cloth.BuildForExport(root));
                 LastExport = $"{DateTime.Now:HH:mm:ss} '{root.name}': {Features.Body.ExportInfo}; {cloth}";
@@ -172,6 +173,7 @@ namespace VRoidPlus
                 // Not during a real export (VRoid also writes VRM data for its own use): leave it alone.
                 if (DateTime.UtcNow > _armedUntil) return;
                 Safe.Run("Export written", Features.Cloth.ExportWritten);
+                Safe.Run("Export material names back", Features.Materials.RestoreNames);
                 var spec = Features.Colliders.ExportSpec();
                 if (ClothPhysics.ChainRoots.Count == 0 && spec.CatBones.Count == 0 && Features.Jiggle.Roots.Count == 0 && Features.Jiggle.Twists.Count == 0 && !Features.Materials.Rules.Any(r => !r.IsEmpty)) return;
                 var bytes = ToManaged(__result);

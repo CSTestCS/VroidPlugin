@@ -99,14 +99,14 @@ Clothing over the buttocks and thighs (skirts, shorts, tights, pants) moves with
 
 ### Materials
 
-Per-material adjustments: pick a material from the list (for the selected model in photo mode, or the editor's model), then set:
+Per-material adjustments: pick a material from the list (for the selected model in photo mode, or the editor's model) (items whose parts all share one material name in VRoid, such as a one-piece's four textured parts, are listed once per part, "part 1 of 4" and so on, with the part's texture name), then set:
 
 - **Opacity**: makes it see-through (0% = invisible).
 - **Glow**: the material glows in its own colours, tinted by a colour you pick.
 - **Metallic shine**: a reflective, metal-like sheen (a matcap) tinted by a colour you pick.
 - **Rim light**: a coloured glow around the edges.
 
-Opacity, Glow and Shine can each have a **mask**: a PNG laid out like the material's texture (same UVs; any size). White = full effect, black = none, and transparent pixels count as black. Changes show in photo mode and are written into exported VRMs and VRoid Hub uploads; they're saved with the `.vroid` file (masks are copied into the plugin's data folder). The editor view uses VRoid's own shaders and doesn't change. Limits: a masked opacity only shows in exports; VRM 0.x exports can't mask the shine; the shine mask also masks the rim light (VRM 1.0 uses one texture for both); if VRoid's material reduction (texture atlas) is on during export, materials get merged and renamed, so the changes can't find them.
+Opacity, Glow and Shine can each have a **mask**: a PNG laid out like the material's texture (same UVs; any size). White = full effect, black = none, and transparent pixels count as black. Changes show in photo mode and are written into exported VRMs and VRoid Hub uploads; they're saved with the `.vroid` file (masks are copied into the plugin's data folder). On export, parts sharing a name are numbered `_01`, `_02`, ... (the way VRoid numbers them in the file anyway), in the same order as the list, so each part keeps its own changes. Settings saved before 0.1.46 that covered every part at once still apply to each part until you change one. The editor view uses VRoid's own shaders and doesn't change. Limits: a masked opacity only shows in exports; VRM 0.x exports can't mask the shine; the shine mask also masks the rim light (VRM 1.0 uses one texture for both); if VRoid's material reduction (texture atlas) is on during export, materials get merged and renamed, so the changes can't find them.
 
 ### Pose
 - **Show Controller** is switched off each time the pose editor opens. You can turn it on again as usual. You can disable this behaviour in the Pose tab.
