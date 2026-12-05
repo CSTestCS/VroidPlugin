@@ -612,7 +612,15 @@ namespace VRoidPlus
             Ui.EndRow();
             nr = Mathf.Round(nr * 100f) / 100f;
             if (!Mathf.Approximately(nr, body.NoseRound)) { body.SetNoseRound(nr); changed = true; }
-            Hint("    0% = VRoid's own pointed tip. Higher values give the tip a rounder, softer cap; the bridge and nostrils stay as they are.");
+            Ui.BeginRow(110);
+            Ui.Label("Inflate nose tip", Ui.Wrap, 150);
+            var ni = Ui.Slider(body.NoseInflate, 0f, 1f);
+            Ui.Label($"{ni * 100:F0}%", Ui.Wrap, 48);
+            if (Ui.Button("Reset", 52)) ni = 0f;
+            Ui.EndRow();
+            ni = Mathf.Round(ni * 100f) / 100f;
+            if (!Mathf.Approximately(ni, body.NoseInflate)) { body.SetNoseInflate(ni); changed = true; }
+            Hint("    0% = VRoid's own pointed tip. Round gives the tip a softer cap; Inflate swells the tip into a ball. Both at 100% make a nearly spherical tip. The bridge, nostrils and lips stay as they are.");
 
             Header("Feet");
             var feet = Features.Feet;
@@ -628,7 +636,7 @@ namespace VRoidPlus
             if (s.ShowSeams) DrawSeams();
 
             Ui.Space(4);
-            if (Ui.Button("Reset all to 100%", 140)) { body.ResetAll(); body.SetNoseRound(0f); changed = true; }
+            if (Ui.Button("Reset all to 100%", 140)) { body.ResetAll(); body.SetNoseRound(0f); body.SetNoseInflate(0f); changed = true; }
             if (changed) body.MarkDirty();
         }
 

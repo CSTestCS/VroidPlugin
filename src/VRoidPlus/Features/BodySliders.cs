@@ -160,6 +160,15 @@ namespace VRoidPlus
             _dirty = true;
         }
 
+        /// <summary>Nose tip inflate: 0 .. 1 (with full rounding, a nearly spherical tip).</summary>
+        public float NoseInflate => File.Values.TryGetValue("nose.inflate", out var v) ? Mathf.Clamp01(v) : 0f;
+        public void SetNoseInflate(float v)
+        {
+            v = Mathf.Clamp01(v);
+            if (v <= 0.001f) File.Values.Remove("nose.inflate"); else File.Values["nose.inflate"] = v;
+            _dirty = true;
+        }
+
         private static bool IsFaceMesh(SkinnedMeshRenderer smr) => smr != null && smr.gameObject.name.StartsWith("Face", StringComparison.Ordinal);
 
         /// <summary>
@@ -167,10 +176,10 @@ namespace VRoidPlus
         /// that lie inside it are pushed out onto it (blended out over a little more than its size), so the
         /// sharp tip becomes a rounded cap. Works on the un-reshaped face, in mesh space.
         /// </summary>
-        private static Vector3[] NoseOffsets(Vector3[] verts, Transform[] bones, Matrix4x4[] bind, Rig rig, float amount)
+        private static Vector3[] NoseOffsets(Vector3[] verts, Transform[] bones, Matrix4x4[] bind, Rig rig, float amount, float inflate)
         {
             var head = rig.Bone(HumanBodyBones.Head);
-            if (head == null || amount <= 0f) return null;
+            if (head == null || (amount <= 0f && inflate <= 0f)) return null;
             int hi = Array.IndexOf(bones, head);
             if (hi < 0) { var id = head.GetInstanceID(); for (int i = 0; i < bones.Length; i++) if (bones[i] != null && bones[i].GetInstanceID() == id) { hi = i; break; } }
             if (hi < 0) return null;
@@ -186,36 +195,70 @@ namespace VRoidPlus
             var le = rig.Bone(HumanBodyBones.LeftEye); var re = rig.Bone(HumanBodyBones.RightEye);
             if (le != null && re != null) eyeH = Vector3.Dot((Pt(le.position) + Pt(re.position)) * 0.5f, up);
             float midX = Vector3.Dot(origin, right);
-            // The tip: the most forward point of the face's centre line between the head joint and the eyes.
-            int tipI = -1; float best = float.MinValue;
+            // The tip: walking down the face's centre line from the eyes, the first peak (the bridge rises to it,
+            // then the line falls back under the nose). Not simply the most forward point: on some faces the
+            // upper lip sticks out further than the nose.
+            const float bin = 0.002f;
+            var bins = new Dictionary<int, int>();
             for (int v = 0; v < verts.Length; v++)
             {
                 var p = verts[v];
                 if (Math.Abs(Vector3.Dot(p, right) - midX) > 0.004f) continue;
                 float h = Vector3.Dot(p, up);
                 if (h < headH - 0.01f || h > eyeH - 0.005f) continue;
-                float f = Vector3.Dot(p, fwd);
-                if (f > best) { best = f; tipI = v; }
+                int k = (int)((eyeH - h) / bin);
+                if (!bins.TryGetValue(k, out var cur) || Vector3.Dot(p, fwd) > Vector3.Dot(verts[cur], fwd)) bins[k] = v;
+            }
+            int tipI = -1;
+            foreach (var k in bins.Keys.OrderBy(x => x))
+            {
+                int v = bins[k];
+                if (tipI < 0 || Vector3.Dot(verts[v], fwd) > Vector3.Dot(verts[tipI], fwd)) tipI = v;
+                else if (Vector3.Dot(verts[v], fwd) < Vector3.Dot(verts[tipI], fwd) - 0.002f) break;
             }
             if (tipI < 0) return null;
             var tip = verts[tipI];
             float scale = Mathf.Clamp((tip - origin).magnitude / 0.1135f, 0.5f, 2f);   // relative to a typical VRoid head
-            float rho = (0.002f + 0.005f * amount) * scale;
-            var c = tip - fwd * rho;
-            float reach = 2.2f * rho;
-            float strength = Mathf.Min(1f, amount * 1.5f);
             var off = new Vector3[verts.Length];
-            for (int v = 0; v < verts.Length; v++)
+            if (amount > 0f)
             {
-                var p = verts[v];
-                float d = (p - tip).magnitude;
-                if (d > reach) continue;
-                var r = p - c;
-                float dist = r.magnitude;
-                if (dist >= rho || dist < 1e-7f || Vector3.Dot(r, fwd) < -0.2f * rho) continue;   // outside the sphere, or behind it
-                var target = c + r / dist * rho;
-                float h = Mathf.Clamp01(1f - d / reach); h = h * h * (3f - 2f * h);
-                off[v] = (target - p) * (strength * (0.35f + 0.65f * h));
+                // Round: a small sphere just behind the tip, touching it; the sides of the point inside it are
+                // pushed out onto it.
+                float rho = (0.002f + 0.005f * amount) * scale;
+                var c = tip - fwd * rho;
+                float reach = 2.2f * rho;
+                float strength = Mathf.Min(1f, amount * 1.5f);
+                for (int v = 0; v < verts.Length; v++)
+                {
+                    var p = verts[v];
+                    float d = (p - tip).magnitude;
+                    if (d > reach) continue;
+                    var r = p - c;
+                    float dist = r.magnitude;
+                    if (dist >= rho || dist < 1e-7f || Vector3.Dot(r, fwd) < -0.2f * rho) continue;   // outside the sphere, or behind it
+                    var target = c + r / dist * rho;
+                    float h = Mathf.Clamp01(1f - d / reach); h = h * h * (3f - 2f * h);
+                    off[v] = (target - p) * (strength * (0.35f + 0.65f * h));
+                }
+            }
+            if (inflate > 0f)
+            {
+                // Inflate: a bigger ball, reaching a little in front of the tip; everything of the tip inside it is
+                // pushed out onto it (after the rounding), so with both at full the tip is nearly a sphere.
+                float rb = (0.004f + 0.003f * inflate) * scale;
+                var c = tip - fwd * (rb * (1f - 0.45f * inflate));
+                float reach = 2.4f * rb;
+                for (int v = 0; v < verts.Length; v++)
+                {
+                    float d = (verts[v] - tip).magnitude;
+                    if (d > reach) continue;
+                    var p = verts[v] + off[v];
+                    var r = p - c;
+                    float dist = r.magnitude;
+                    if (dist >= rb || dist < 1e-7f || Vector3.Dot(r, fwd) < -0.6f * rb) continue;
+                    float h = Mathf.Clamp01(1f - d / reach); h = h * h * (3f - 2f * h);
+                    off[v] += (c + r / dist * rb - p) * (inflate * (0.3f + 0.7f * h));
+                }
             }
             return off;
         }
@@ -338,7 +381,7 @@ namespace VRoidPlus
         private string Key() => string.Join("|", Sliders.Select(s => Get(s.Id).ToString("F3"))) + "|" +
                                 string.Join("|", new[] { "L", "R" }.SelectMany(side => SquishDefaults.Keys.Select(p => GetSquish(side, p).ToString("F3")))) + "|" +
                                 string.Join("|", Bulges.SelectMany(b => BulgeDefaults.Keys.Select(p => GetBulge(b, p).ToString("F3")))) + "|" +
-                                $"nose {NoseRound:F3}|" + (Features.Seams.Active ? $"seam {Features.Seams.Amount:F3} {Features.Seams.WidthSetting:F3} {string.Join(",", Features.Seams.Selected.OrderBy(x => x))} v{Features.Seams.Version}" : "seam off");
+                                $"nose {NoseRound:F3} {NoseInflate:F3}|" + (Features.Seams.Active ? $"seam {Features.Seams.Amount:F3} {Features.Seams.WidthSetting:F3} {string.Join(",", Features.Seams.Selected.OrderBy(x => x))} v{Features.Seams.Version}" : "seam off");
 
         /// <summary>smr instance id -> mesh instance id last seen (VRoid swapping a mesh shows up here at once)</summary>
         private readonly Dictionary<int, int> _meshOf = new();
@@ -878,7 +921,7 @@ namespace VRoidPlus
                 }
             }
             if (!any && Features.Seams.Affects(smr)) any = true;
-            bool nose = NoseRound > 0f && IsFaceMesh(smr);
+            bool nose = (NoseRound > 0f || NoseInflate > 0f) && IsFaceMesh(smr);
             if (nose) any = true;
             if (!any && !_states.ContainsKey(mesh.GetInstanceID())) { _unaffected.Add(mesh.GetInstanceID() + "|" + key); return; }
 
@@ -1046,7 +1089,7 @@ namespace VRoidPlus
             {
                 try
                 {
-                    var no = nose ? NoseOffsets(st.Original, bones, bind, rig, NoseRound) : null;
+                    var no = nose ? NoseOffsets(st.Original, bones, bind, rig, NoseRound, NoseInflate) : null;
                     if (no != null && no.Length == result.Length) for (int v = 0; v < result.Length; v++) result[v] += no[v];
                     _noseTouched.Add(id);
                 }

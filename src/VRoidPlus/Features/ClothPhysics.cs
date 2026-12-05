@@ -684,6 +684,54 @@ namespace VRoidPlus
             }
         }
 
+        /// <summary>Averages a per-vertex weight with its mesh neighbours <paramref name="passes"/> times (only where
+        /// <paramref name="allowed"/>; vertices split at UV seams count as one), then scales it back to its peak.</summary>
+        private static float[] SpreadWeights(float[] w, Mesh mesh, Vector3[] verts, Func<int, bool> allowed, int passes)
+        {
+            int[] tris;
+            try { tris = UnityReflect.GetArray<int>(mesh, "triangles"); } catch { return w; }
+            if (tris == null || tris.Length == 0) return w;
+            var id = new int[verts.Length];
+            var keyOf = new Dictionary<(int, int, int), int>();
+            for (int v = 0; v < verts.Length; v++)
+            {
+                var p = verts[v];
+                var k = ((int)Math.Round(p.x * 1e5), (int)Math.Round(p.y * 1e5), (int)Math.Round(p.z * 1e5));
+                if (!keyOf.TryGetValue(k, out var i)) keyOf[k] = i = keyOf.Count;
+                id[v] = i;
+            }
+            int n = keyOf.Count;
+            var nb = new HashSet<int>[n];
+            for (int i = 0; i < n; i++) nb[i] = new HashSet<int>();
+            for (int t = 0; t + 2 < tris.Length; t += 3)
+            {
+                int a = tris[t], b = tris[t + 1], c = tris[t + 2];
+                if (a >= verts.Length || b >= verts.Length || c >= verts.Length) continue;
+                a = id[a]; b = id[b]; c = id[c];
+                nb[a].Add(b); nb[a].Add(c); nb[b].Add(a); nb[b].Add(c); nb[c].Add(a); nb[c].Add(b);
+            }
+            var ok = new bool[n];
+            var cur = new float[n];
+            for (int v = 0; v < verts.Length; v++) { if (allowed(v)) ok[id[v]] = true; cur[id[v]] = Math.Max(cur[id[v]], w[v]); }
+            float peak = cur.Length > 0 ? cur.Max() : 0f;
+            if (peak <= 0f) return w;
+            for (int pass = 0; pass < passes; pass++)
+            {
+                var next = (float[])cur.Clone();
+                for (int i = 0; i < n; i++)
+                {
+                    if (!ok[i] || nb[i].Count == 0) continue;
+                    float sum = 0; foreach (var j in nb[i]) sum += cur[j];
+                    next[i] = 0.5f * cur[i] + 0.5f * sum / nb[i].Count;
+                }
+                cur = next;
+            }
+            float top = cur.Max();
+            var res = new float[verts.Length];
+            for (int v = 0; v < verts.Length; v++) res[v] = ok[id[v]] || w[v] > 0 ? Math.Min(peak, cur[id[v]] * peak / top) : 0f;
+            return res;
+        }
+
         private static Vector3 Cross(Vector3 a, Vector3 b) => new(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
 
         /// <summary>Each vertex's share of the surface as a vector (outward normal times a third of its triangles' area).</summary>
@@ -821,6 +869,10 @@ namespace VRoidPlus
                             float e = (float)Math.Sqrt(dvn * dvn + flat.sqrMagnitude / (fall * fall));
                             w[v] = J.ButtWeight * Smooth(1f - e) * edge;
                         }
+                        // VRoid's body mesh is coarse here (a few cm between vertices), so on its own the weight would
+                        // drop from full to nothing across a single edge, a hard line. Spread it over the mesh a
+                        // few times (pelvis and this thigh, up to just above the navel line) and keep the peak.
+                        w = SpreadWeights(w, mesh, verts, v => (owner[v] == iHips || owner[v] == iLeg) && Vector3.Dot(verts[v] - leg, up) <= hTop + 0.02f, 3);
                         // Keep the volume: the bone (pivot far inside, tip near the buttock's centre) points along
                         // the moving skin's average outward direction S, so every way the spring can swing slides
                         // the skin along the surface instead of pushing it in or out; and the line it lies on is
@@ -829,7 +881,7 @@ namespace VRoidPlus
                         float reach = Math.Max(maxDepth + 0.08f, Jiggle.ButtReach);
                         var area = VertexAreas(mesh, verts.Length);
                         Vector3 S = Vector3.zero, M = Vector3.zero;
-                        foreach (var v in region) { if (w[v] <= 0) continue; S += area[v] * w[v]; M += Cross(verts[v], area[v]) * w[v]; }
+                        for (int v = 0; v < verts.Length; v++) { if (w[v] <= 0) continue; S += area[v] * w[v]; M += Cross(verts[v], area[v]) * w[v]; }
                         Vector3 pivot, tail;
                         var Sh = S.sqrMagnitude > 1e-12f ? S.normalized : Vector3.zero;
                         if (Vector3.Dot(Sh, -fwd) > 0.5f)
