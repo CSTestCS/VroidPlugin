@@ -88,6 +88,63 @@ namespace VRoidPlus
             public readonly List<GameObject> Created = new();
             /// <summary>Other meshes this build changed too (clothing over the jiggle areas).</summary>
             public readonly List<Built> Also = new();
+            /// <summary>Thigh twist bones: each copies its driver's turn around its own Y axis (both rest at Rest).</summary>
+            public readonly List<(Transform bone, Transform driver, Quaternion rest)> Twists = new();
+        }
+
+        /// <summary>Every frame: the thigh jiggle bones take the twist (only) of their spring drivers, limited.</summary>
+        private void ApplyTwists()
+        {
+            if (_jiggles.Count == 0) return;
+            var J = Features.Jiggle;
+            float gain = J.TwistGain, max = Jiggle.MaxTwist * Mathf.Deg2Rad;
+            foreach (var b in _jiggles.Values)
+                foreach (var (bone, driver, rest) in b.Twists)
+                {
+                    if (bone == null || driver == null) continue;
+                    var q = driver.localRotation;
+                    // The driver's turn since rest, in its rest frame: conj(rest) * q; its twist about Y.
+                    var d = Mul(Conj(rest), q);
+                    float ang = 2f * (float)Math.Atan2(d.y, d.w);
+                    if (ang > Math.PI) ang -= 2f * (float)Math.PI; else if (ang < -Math.PI) ang += 2f * (float)Math.PI;
+                    ang = Math.Clamp(ang * gain, -max, max);
+                    bone.localRotation = Mul(rest, new Quaternion(0f, (float)Math.Sin(ang / 2), 0f, (float)Math.Cos(ang / 2)));
+                }
+        }
+
+        private static Quaternion Conj(Quaternion q) => new(-q.x, -q.y, -q.z, q.w);
+        private static Quaternion Mul(Quaternion a, Quaternion b) => new(
+            a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+            a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+            a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+            a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z);
+        /// <summary>The rotation turning +Y onto <paramref name="to"/> (unit).</summary>
+        private static Quaternion YTo(Vector3 to)
+        {
+            float dot = to.y;
+            if (dot < -0.9999f) return new Quaternion(1f, 0f, 0f, 0f);
+            // cross(up, to) = (to.z, 0, -to.x)
+            var q = new Quaternion(to.z, 0f, -to.x, 1f + dot);
+            float n = (float)Math.Sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+            return new Quaternion(q.x / n, q.y / n, q.z / n, q.w / n);
+        }
+        private static Vector3 Rotate(Quaternion q, Vector3 v)
+        {
+            var r = Mul(Mul(q, new Quaternion(v.x, v.y, v.z, 0f)), Conj(q));
+            return new Vector3(r.x, r.y, r.z);
+        }
+        /// <summary>Inverse of the local transform T(pos)*R: R^-1 * T(-pos) (multiply a parent's bind by it).</summary>
+        private static Matrix4x4 InvLocal(Vector3 pos, Quaternion rot)
+        {
+            var c = Conj(rot);
+            var ex = Rotate(c, new Vector3(1, 0, 0)); var ey = Rotate(c, new Vector3(0, 1, 0)); var ez = Rotate(c, new Vector3(0, 0, 1));
+            var m = Matrix4x4.identity;
+            m.m00 = ex.x; m.m10 = ex.y; m.m20 = ex.z;
+            m.m01 = ey.x; m.m11 = ey.y; m.m21 = ey.z;
+            m.m02 = ez.x; m.m12 = ez.y; m.m22 = ez.z;
+            var t = Rotate(c, -pos);
+            m.m03 = t.x; m.m13 = t.y; m.m23 = t.z;
+            return m;
         }
 
         /// <summary>Butt/thigh jiggle per body mesh (kept apart: it goes on top of the clothing chains, so it's
@@ -217,6 +274,7 @@ namespace VRoidPlus
 
         public void Update()
         {
+            Safe.Run("Jiggle twist", ApplyTwists);
             if (_exportUntil > 0 && Time.unscaledTime > _exportUntil && (_inExportScreen || _outside)) Release("export finished");
             if (_outside && _leftModel != 0)
             {
@@ -663,7 +721,8 @@ namespace VRoidPlus
             for (int v = 0; v < verts.Length; v++) owner[v] = Owner(weights[v]);
 
             // The jiggle bones: (parent index, pivot in mesh space, tail direction in mesh space, per-vertex weight).
-            var specs = new List<(string name, int parent, Vector3 pivot, Vector3 tail, float[] w)>();
+            // Thigh specs twist: tail = the thigh's axis, drv = where the hidden spring driver points (sideways).
+            var specs = new List<(string name, int parent, Vector3 pivot, Vector3 tail, float[] w, Vector3 drv)>();
             foreach (var (side, iLeg, iKnee) in new[] { ("L", iL, iLk), ("R", iR, iRk) })
             {
                 var leg = P(iLeg);
@@ -697,12 +756,13 @@ namespace VRoidPlus
                         var w = new float[verts.Length];
                         foreach (var v in region) w[v] = J.ButtWeight * Smooth(1f - (verts[v] - c).magnitude / R);
                         var pivot = c + fwd * Math.Min(maxDepth, R) * 0.6f;
-                        specs.Add(($"J_Sec_{side}_ButtJiggle", iHips, pivot, -fwd, w));
+                        specs.Add(($"J_Sec_{side}_ButtJiggle", iHips, pivot, -fwd, w, Vector3.zero));
                     }
                 }
                 if (J.Thighs)
                 {
-                    // The thigh: its middle, fading out towards the hip and the knee.
+                    // The thigh: its middle, fading out towards the hip and the knee. It only twists (about the
+                    // thigh's own axis), so the weights can be high without bending the leg.
                     var w = new float[verts.Length];
                     int n = 0;
                     for (int v = 0; v < verts.Length; v++)
@@ -711,9 +771,9 @@ namespace VRoidPlus
                         float t = Vector3.Dot(verts[v] - leg, legDir) / thigh;
                         float f = Smooth(1f - Math.Abs(t - 0.5f) / 0.38f);
                         if (f <= 0) continue;
-                        w[v] = J.ThighWeight * f; n++;
+                        w[v] = Jiggle.ThighWeight * f; n++;
                     }
-                    if (n >= 20) specs.Add(($"J_Sec_{side}_ThighJiggle", iLeg, leg + legDir * thigh * 0.25f, legDir, w));
+                    if (n >= 20) specs.Add(($"J_Sec_{side}_ThighJiggle", iLeg, leg + legDir * thigh * 0.5f, legDir, w, Vector3.ProjectOnPlane(right * sideSign, legDir).normalized));
                 }
             }
             if (specs.Count == 0) { J.Status = "no butt/thigh area found on the body"; return null; }
@@ -729,28 +789,56 @@ namespace VRoidPlus
             var newWeights = (BoneWeight[])weights.Clone();
             var roots = new List<Transform>();
             var extra = new List<(int bone, float[] w)>();
+            var drivers = new List<Transform>();
+            var locals = new List<Matrix4x4>();
+            Transform Make(string nm, Transform parent, Vector3 lp, Quaternion lr)
+            {
+                var g = new GameObject();
+                g.name = Unique(nm);
+                g.transform.SetParent(parent, false);
+                g.transform.localPosition = lp;
+                g.transform.localRotation = lr;
+                _jiggleNames.Add(g.name);
+                return g.transform;
+            }
             foreach (var sp in specs)
             {
                 var parent = bones[sp.parent];
                 var pBind = bind[sp.parent];
                 var pos = pBind.MultiplyPoint3x4(sp.pivot);
-                var go = new GameObject();
-                go.name = Unique(sp.name + "1");
-                go.transform.SetParent(parent, false);
-                go.transform.localPosition = pos;
-                go.transform.localRotation = Quaternion.identity;
-                var tip = new GameObject();
-                tip.name = Unique(sp.name + "2");
-                tip.transform.SetParent(go.transform, false);
-                tip.transform.localPosition = (pBind.MultiplyPoint3x4(sp.pivot + sp.tail) - pos).normalized * 0.06f;
-                tip.transform.localRotation = Quaternion.identity;
-                _jiggleNames.Add(go.name); _jiggleNames.Add(tip.name);
-                built.Created.Add(go);
-                roots.Add(go.transform);
-                J.Roots.Add(go.name);
+                Vector3 Dir(Vector3 d) => (pBind.MultiplyPoint3x4(sp.pivot + d) - pos).normalized;   // mesh direction -> parent space
+                Transform bone;
+                Quaternion rot;
+                if (sp.drv == Vector3.zero)
+                {
+                    // Butt: swings; the spring moves this bone itself (tip unweighted).
+                    rot = Quaternion.identity;
+                    bone = Make(sp.name + "1", parent, pos, rot);
+                    Make(sp.name + "2", bone, Dir(sp.tail) * 0.06f, Quaternion.identity);
+                    roots.Add(bone);
+                    J.Roots.Add(bone.name);
+                }
+                else
+                {
+                    // Thigh: the skinned bone's Y is the thigh's axis; a hidden driver at the same spot (same rest)
+                    // swings out sideways, and the bone copies only its twist about Y (ApplyTwists / exports:
+                    // a VRM 1.0 roll constraint).
+                    rot = YTo(Dir(sp.tail));
+                    bone = Make(sp.name + "1", parent, pos, rot);
+                    var drv = Make(sp.name + "Driver1", parent, pos, rot);
+                    Make(sp.name + "Driver2", drv, Rotate(Conj(rot), Dir(sp.drv)) * 0.08f, Quaternion.identity);
+                    built.Created.Add(drv.gameObject);
+                    drivers.Add(drv);
+                    J.Drivers.Add(drv.name);
+                    J.Twists[bone.name] = drv.name;
+                    built.Twists.Add((bone, drv, rot));
+                }
+                built.Created.Add(bone.gameObject);
                 extra.Add((newBones.Count, sp.w));
-                newBones.Add(go.transform);
-                newBind.Add(UnityReflect.Translation(-pos) * pBind);
+                newBones.Add(bone);
+                var inv = InvLocal(pos, rot);
+                locals.Add(inv);
+                newBind.Add(inv * pBind);
             }
 
             // Re-weight: each jiggle bone takes its share of the vertex; the strongest four influences stay.
@@ -784,39 +872,45 @@ namespace VRoidPlus
             UnityReflect.SetArray(mesh, "boneWeights", newWeights);
             Features.Body.InvalidateSkin(mesh.GetInstanceID());
             int clothes = 0;
-            try { clothes = JiggleClothing(animator, smr, verts, bind, bones, iHips, specs.Select(x => (x.parent, x.pivot, x.w)).ToList(), newBones.Skip(bones.Length).ToList(), built); }
+            try { clothes = JiggleClothing(animator, smr, verts, bones, iHips, specs.Select((x, k) => (x.parent, locals[k], x.w)).ToList(), newBones.Skip(bones.Length).ToList(), bind, built); }
             catch (Exception e) { Plugin.Logger.LogWarning("Jiggle on clothing: " + e.Message); }
             J.Status = $"{specs.Count} jiggle bones, {moved} body vertices, {clothes} clothing item{(clothes == 1 ? "" : "s")} following";
 
-            // The spring: very stiff and damped, no gravity, and no collisions at all.
+            // The springs: stiff and damped, no gravity, and no collisions at all.
             if (springType == null) return built;
-            var holder = new GameObject();
-            holder.name = "secondary_Jiggle";
-            _ownSprings.Add(holder.GetInstanceID());
-            holder.transform.SetParent(animator.transform, false);
-            built.Created.Add(holder);
-            var spring = UnityReflect.AddComponent(holder, springType);
-            var template = modelSprings?.FirstOrDefault();
-            if (template != null)
+            void Spring(string name, List<Transform> rts, float stiffness, float drag)
             {
-                var tw = Compat.CastTo(template, springType);
-                foreach (var p in new[] { "m_center", "m_updateType" }) { try { UnityReflect.Set(spring, p, UnityReflect.Get(tw, p)); } catch { } }
+                if (rts.Count == 0) return;
+                var holder = new GameObject();
+                holder.name = name;
+                _ownSprings.Add(holder.GetInstanceID());
+                holder.transform.SetParent(animator.transform, false);
+                built.Created.Add(holder);
+                var spring = UnityReflect.AddComponent(holder, springType);
+                var template = modelSprings?.FirstOrDefault();
+                if (template != null)
+                {
+                    var tw = Compat.CastTo(template, springType);
+                    foreach (var p in new[] { "m_center", "m_updateType" }) { try { UnityReflect.Set(spring, p, UnityReflect.Get(tw, p)); } catch { } }
+                }
+                try { UnityReflect.Set(spring, "m_stiffnessForce", stiffness); } catch { }
+                try { UnityReflect.Set(spring, "m_dragForce", drag); } catch { }
+                try { UnityReflect.Set(spring, "m_gravityPower", 0f); } catch { }
+                try { UnityReflect.Set(spring, "m_hitRadius", Jiggle.HitRadius); } catch { }
+                try
+                {
+                    var cg = springType.GetProperty("ColliderGroups");
+                    if (cg != null) cg.SetValue(spring, cg.PropertyType.IsArray ? Array.CreateInstance(cg.PropertyType.GetElementType()!, 0) : Activator.CreateInstance(cg.PropertyType, new object[] { 0L }));
+                }
+                catch { }
+                var rootsProp = springType.GetProperty("RootBones");
+                var rl = Activator.CreateInstance(rootsProp!.PropertyType);
+                foreach (var rt in rts) ListAccess.Add(rl, rt);
+                rootsProp.SetValue(spring, rl);
+                try { UnityReflect.Call(spring, "Setup", true); } catch { }
             }
-            try { UnityReflect.Set(spring, "m_stiffnessForce", J.Stiffness); } catch { }
-            try { UnityReflect.Set(spring, "m_dragForce", J.Drag); } catch { }
-            try { UnityReflect.Set(spring, "m_gravityPower", 0f); } catch { }
-            try { UnityReflect.Set(spring, "m_hitRadius", Jiggle.HitRadius); } catch { }
-            try
-            {
-                var cg = springType.GetProperty("ColliderGroups");
-                if (cg != null) cg.SetValue(spring, cg.PropertyType.IsArray ? Array.CreateInstance(cg.PropertyType.GetElementType()!, 0) : Activator.CreateInstance(cg.PropertyType, new object[] { 0L }));
-            }
-            catch { }
-            var rootsProp = springType.GetProperty("RootBones");
-            var rl = Activator.CreateInstance(rootsProp!.PropertyType);
-            foreach (var rt in roots) ListAccess.Add(rl, rt);
-            rootsProp.SetValue(spring, rl);
-            try { UnityReflect.Call(spring, "Setup", true); } catch { }
+            Spring("secondary_Jiggle", roots, J.ButtStiffness, J.ButtDrag);
+            Spring("secondary_ThighTwist", drivers, J.ThighStiffness, J.ThighDrag);
             return built;
         }
 
@@ -825,8 +919,8 @@ namespace VRoidPlus
         /// the jiggle share of the nearest body vertex, fading out when the cloth is further than a few cm from
         /// the skin. Returns how many items changed.
         /// </summary>
-        private int JiggleClothing(Animator animator, SkinnedMeshRenderer body, Vector3[] bodyVerts, Matrix4x4[] bodyBind, Transform[] bodyBones, int iHips,
-                                   List<(int parent, Vector3 pivot, float[] w)> specs, List<Transform> jiggleBones, Built built)
+        private int JiggleClothing(Animator animator, SkinnedMeshRenderer body, Vector3[] bodyVerts, Transform[] bodyBones, int iHips,
+                                   List<(int parent, Matrix4x4 invLocal, float[] w)> specs, List<Transform> jiggleBones, Matrix4x4[] bodyBind, Built built)
         {
             // Body vertices in the hips' bind space (shared by every mesh of the model), only those near the areas.
             var hipsBind = bodyBind[iHips];
@@ -893,11 +987,9 @@ namespace VRoidPlus
                 var idx = new int[specs.Count];
                 for (int e = 0; e < specs.Count; e++)
                 {
-                    var pb = bind[parents[e]];
-                    var pos = bodyBind[specs[e].parent].MultiplyPoint3x4(specs[e].pivot);   // pivot in the parent bone's space
                     idx[e] = newBones.Count;
                     newBones.Add(jiggleBones[e]);
-                    newBind.Add(UnityReflect.Translation(-pos) * pb);
+                    newBind.Add(specs[e].invLocal * bind[parents[e]]);
                 }
                 var newWeights = (BoneWeight[])weights.Clone();
                 var list = new List<(int i, float w)>(8);

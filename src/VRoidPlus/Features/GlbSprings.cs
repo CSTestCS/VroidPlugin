@@ -232,6 +232,54 @@ namespace VRoidPlus
             return null;
         }
 
+        /// <summary>
+        /// Thigh twist: registers the hidden drivers as springs and gives each twist bone a VRM 1.0 roll
+        /// constraint (turn about its own Y only, scaled by <paramref name="weight"/>). VRM 0.x has no
+        /// constraints, so there the thighs are left still (a plain spring would bend the leg).
+        /// </summary>
+        public static byte[] AddTwists(byte[] glb, IReadOnlyDictionary<string, string> twists, float stiffness, float drag, float hitRadius, float weight, out string info)
+        {
+            info = "";
+            if (twists == null || twists.Count == 0) { info = "no thigh twist"; return null; }
+            var root = ParseJson(glb, out _);
+            if (root?["nodes"] is not JsonArray) { info = "not a GLB"; return null; }
+            if ((root["extensions"] as JsonObject)?["VRMC_springBone"] == null) { info = "VRM 0.x has no twist constraints: thigh jiggle left out"; return null; }
+            var withSprings = AddJiggle(glb, twists.Values.ToList(), stiffness, drag, hitRadius, out var sinfo) ?? glb;
+            root = ParseJson(withSprings, out var jsonLen);
+            var nodes = (JsonArray)root["nodes"];
+            var names = nodes.Select(n => (string)n?["name"] ?? "").ToArray();
+            int Find(string nm)
+            {
+                var re = new Regex("^" + Regex.Escape(nm) + @"(_\d+)?$");
+                for (int i = 0; i < names.Length; i++) if (re.IsMatch(names[i])) return i;
+                return -1;
+            }
+            int added = 0;
+            foreach (var kv in twists)
+            {
+                int dst = Find(kv.Key), src = Find(kv.Value);
+                if (dst < 0 || src < 0 || nodes[dst] is not JsonObject node) continue;
+                var ext = node["extensions"] as JsonObject;
+                if (ext == null) node["extensions"] = ext = new JsonObject();
+                if (ext["VRMC_node_constraint"] != null) continue;
+                ext["VRMC_node_constraint"] = new JsonObject
+                {
+                    ["specVersion"] = "1.0",
+                    ["constraint"] = new JsonObject { ["roll"] = new JsonObject { ["source"] = src, ["rollAxis"] = "Y", ["weight"] = Math.Clamp(weight, 0f, 1f) } },
+                };
+                added++;
+            }
+            if (added > 0)
+            {
+                var used = root["extensionsUsed"] as JsonArray;
+                if (used == null) root["extensionsUsed"] = used = new JsonArray();
+                if (!used.Any(u => (string)u == "VRMC_node_constraint")) used.Add("VRMC_node_constraint");
+            }
+            info = $"{sinfo}; {added} thigh twist constraints";
+            if (added == 0) return ReferenceEquals(withSprings, glb) ? null : withSprings;
+            return Rebuild(withSprings, jsonLen, root);
+        }
+
         private static readonly Regex VRoidSkirtBone = new(@"(^|transferable_)J_Sec_[LRC]_Skirt", RegexOptions.Compiled);
 
         /// <summary>

@@ -338,15 +338,23 @@ namespace VRoidPlus
             if (b != j.Butt) j.SetButt(b);
             var t = Ui.Toggle(j.Thighs, "Thigh jiggle");
             if (t != j.Thighs) j.SetThighs(t);
-            if (!j.AnyOn) return;
-            Ui.BeginRow(110);
-            Ui.Label("Amount", Ui.Wrap, 170);
-            var a = Ui.Slider(j.Amount, 0.5f, 2f);
-            Ui.Label($"{a * 100:F0}%", Ui.Wrap, 48);
-            if (Ui.Button("Reset", 52)) a = 1f;
-            Ui.EndRow();
-            a = Mathf.Round(a * 20f) / 20f;
-            if (!Mathf.Approximately(a, j.Amount)) { j.SetAmount(a); Features.Cloth.Changed(); }
+            void Amount(string label, float cur, Action<float> set)
+            {
+                Ui.BeginRow(110);
+                Ui.Label(label, Ui.Wrap, 170);
+                var a = Ui.Slider(cur, 0.5f, 2f);
+                Ui.Label($"{a * 100:F0}%", Ui.Wrap, 48);
+                if (Ui.Button("Reset", 52)) a = 1f;
+                Ui.EndRow();
+                a = Mathf.Round(a * 20f) / 20f;
+                if (!Mathf.Approximately(a, cur)) { set(a); Features.Cloth.Changed(); }
+            }
+            if (j.Butt) Amount("Butt amount", j.ButtAmount, j.SetButtAmount);
+            if (j.Thighs)
+            {
+                Amount("Thigh amount", j.ThighAmount, j.SetThighAmount);
+                Hint("The thighs only twist a little around their own length (never more than 10 degrees either way); they never bend. In exports this needs VRM 1.0 (a roll constraint): VRM 0.x files get no thigh jiggle.");
+            }
         }
 
         // ------------------------------------------------------------------ Materials tab

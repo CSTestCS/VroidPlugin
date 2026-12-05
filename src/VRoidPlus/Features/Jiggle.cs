@@ -22,30 +22,47 @@ namespace VRoidPlus
         public void SetThighs(bool on) => Set("phys.jiggle.thigh", on);
         private static void Set(string key, bool on) { if (on) File.Values[key] = 1f; else File.Values.Remove(key); }
 
-        /// <summary>0.5 .. 2 (1 = default).</summary>
-        public float Amount => File.Values.TryGetValue("phys.jiggle.amount", out var v) ? Math.Clamp(v, 0.5f, 2f) : 1f;
-        public void SetAmount(float v)
+        /// <summary>0.5 .. 2 (1 = default), separately for the butt and the thighs.</summary>
+        public float ButtAmount => Get("phys.jiggle.butt.amount");
+        public float ThighAmount => Get("phys.jiggle.thigh.amount");
+        public void SetButtAmount(float v) => SetAmount("phys.jiggle.butt.amount", v);
+        public void SetThighAmount(float v) => SetAmount("phys.jiggle.thigh.amount", v);
+        private static float Get(string key) => File.Values.TryGetValue(key, out var v) ? Math.Clamp(v, 0.5f, 2f) : 1f;
+        private static void SetAmount(string key, float v)
         {
             v = Math.Clamp(v, 0.5f, 2f);
-            if (Math.Abs(v - 1f) < 0.01f) File.Values.Remove("phys.jiggle.amount"); else File.Values["phys.jiggle.amount"] = v;
+            if (Math.Abs(v - 1f) < 0.01f) File.Values.Remove(key); else File.Values[key] = v;
         }
 
         public void Reset() { foreach (var k in File.Values.Keys.Where(k => k.StartsWith("phys.jiggle.", StringComparison.Ordinal)).ToList()) File.Values.Remove(k); }
 
         /// <summary>What's wanted now (null = off); the bones are rebuilt when this changes.</summary>
-        public string Signature => AnyOn ? $"jiggle|{(Butt ? 1 : 0)}|{(Thighs ? 1 : 0)}|{Amount:F2}" : null;
+        public string Signature => AnyOn ? $"jiggle2|{(Butt ? 1 : 0)}|{(Thighs ? 1 : 0)}|{ButtAmount:F2}|{ThighAmount:F2}" : null;
 
-        // Spring settings (VRM 0.x terms): stiff and damped, no gravity. 50% is where 200% used to be (0.1.38).
-        private float T => (Amount - 0.5f) / 1.5f;   // 0 at 50%, 1 at 200%
-        public float Stiffness => 1.6f - 1.1f * T;
-        public float Drag => 0.75f - 0.3f * T;
+        private static float T(float amount) => (amount - 0.5f) / 1.5f;   // 0 at 50%, 1 at 200%
+
+        // Butt: a swinging spring (VRM 0.x terms), stiff and damped, no gravity. 50% is the old 200% (0.1.39).
+        public float ButtStiffness => 0.5f - 0.3f * T(ButtAmount);
+        public float ButtDrag => 0.45f - 0.15f * T(ButtAmount);
+        /// <summary>Most skin a butt bone takes from the body's own bones.</summary>
+        public float ButtWeight => 0.9f + 0.05f * T(ButtAmount);
+
+        // Thighs: twist only. A hidden spring "driver" sticks out sideways from the thigh; the thigh's jiggle
+        // bone copies only its turn around the thigh's own axis (times TwistGain), never more than MaxTwist.
+        public float ThighStiffness => 1.4f - 0.9f * T(ThighAmount);
+        public float ThighDrag => 0.7f - 0.3f * T(ThighAmount);
+        public float TwistGain => 0.4f + 0.6f * T(ThighAmount);
+        public const float MaxTwist = 10f;
+        public const float ThighWeight = 0.9f;
+
         public const float HitRadius = 0.01f;
-        /// <summary>Most skin a jiggle bone takes from the body's own bones.</summary>
-        public float ButtWeight => 0.55f + 0.35f * T;
-        public float ThighWeight => 0.4f + 0.35f * T;
 
-        /// <summary>First bone of each jiggle chain made this session (the export hook registers them as springs).</summary>
+        /// <summary>First bone of each butt jiggle chain made this session (the export hook registers them as springs).</summary>
         public readonly HashSet<string> Roots = new();
+        /// <summary>The thighs' spring drivers (registered as springs in exports).</summary>
+        public readonly HashSet<string> Drivers = new();
+        /// <summary>Thigh twist bone name -> its driver's name (exported as VRM 1.0 roll constraints).</summary>
+        public readonly Dictionary<string, string> Twists = new();
 
         public string Status = "off";
     }
