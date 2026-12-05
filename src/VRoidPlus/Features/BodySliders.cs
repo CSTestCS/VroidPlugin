@@ -149,6 +149,77 @@ namespace VRoidPlus
 
         public static readonly string[] Bulges = { "stomach", "groin" };
 
+        // ------------------------------------------------------------------ nose
+
+        /// <summary>Round nose tip: 0 (VRoid's own pointed tip) .. 1 (fully rounded).</summary>
+        public float NoseRound => File.Values.TryGetValue("nose.round", out var v) ? Mathf.Clamp01(v) : 0f;
+        public void SetNoseRound(float v)
+        {
+            v = Mathf.Clamp01(v);
+            if (v <= 0.001f) File.Values.Remove("nose.round"); else File.Values["nose.round"] = v;
+            _dirty = true;
+        }
+
+        private static bool IsFaceMesh(SkinnedMeshRenderer smr) => smr != null && smr.gameObject.name.StartsWith("Face", StringComparison.Ordinal);
+
+        /// <summary>
+        /// Rounds the nose tip: a small sphere sits just behind the tip, touching it, and the sides of the point
+        /// that lie inside it are pushed out onto it (blended out over a little more than its size), so the
+        /// sharp tip becomes a rounded cap. Works on the un-reshaped face, in mesh space.
+        /// </summary>
+        private static Vector3[] NoseOffsets(Vector3[] verts, Transform[] bones, Matrix4x4[] bind, Rig rig, float amount)
+        {
+            var head = rig.Bone(HumanBodyBones.Head);
+            if (head == null || amount <= 0f) return null;
+            int hi = Array.IndexOf(bones, head);
+            if (hi < 0) { var id = head.GetInstanceID(); for (int i = 0; i < bones.Length; i++) if (bones[i] != null && bones[i].GetInstanceID() == id) { hi = i; break; } }
+            if (hi < 0) return null;
+            var toMesh = bind[hi].inverse;      // head-local -> mesh space
+            var origin = toMesh.MultiplyPoint3x4(Vector3.zero);
+            Vector3 Dir(Vector3 world) => (toMesh.MultiplyPoint3x4(head.InverseTransformDirection(world)) - origin).normalized;
+            Vector3 Pt(Vector3 world) => toMesh.MultiplyPoint3x4(head.InverseTransformPoint(world));
+            var fwd = Dir(-rig.Back);
+            var right = Dir(rig.Right);
+            var up = Dir(Vector3.up);
+            float headH = Vector3.Dot(origin, up);
+            float eyeH = headH + 0.06f;
+            var le = rig.Bone(HumanBodyBones.LeftEye); var re = rig.Bone(HumanBodyBones.RightEye);
+            if (le != null && re != null) eyeH = Vector3.Dot((Pt(le.position) + Pt(re.position)) * 0.5f, up);
+            float midX = Vector3.Dot(origin, right);
+            // The tip: the most forward point of the face's centre line between the head joint and the eyes.
+            int tipI = -1; float best = float.MinValue;
+            for (int v = 0; v < verts.Length; v++)
+            {
+                var p = verts[v];
+                if (Math.Abs(Vector3.Dot(p, right) - midX) > 0.004f) continue;
+                float h = Vector3.Dot(p, up);
+                if (h < headH - 0.01f || h > eyeH - 0.005f) continue;
+                float f = Vector3.Dot(p, fwd);
+                if (f > best) { best = f; tipI = v; }
+            }
+            if (tipI < 0) return null;
+            var tip = verts[tipI];
+            float scale = Mathf.Clamp((tip - origin).magnitude / 0.1135f, 0.5f, 2f);   // relative to a typical VRoid head
+            float rho = (0.002f + 0.005f * amount) * scale;
+            var c = tip - fwd * rho;
+            float reach = 2.2f * rho;
+            float strength = Mathf.Min(1f, amount * 1.5f);
+            var off = new Vector3[verts.Length];
+            for (int v = 0; v < verts.Length; v++)
+            {
+                var p = verts[v];
+                float d = (p - tip).magnitude;
+                if (d > reach) continue;
+                var r = p - c;
+                float dist = r.magnitude;
+                if (dist >= rho || dist < 1e-7f || Vector3.Dot(r, fwd) < -0.2f * rho) continue;   // outside the sphere, or behind it
+                var target = c + r / dist * rho;
+                float h = Mathf.Clamp01(1f - d / reach); h = h * h * (3f - 2f * h);
+                off[v] = (target - p) * (strength * (0.35f + 0.65f * h));
+            }
+            return off;
+        }
+
         public static readonly Dictionary<string, float> BulgeDefaults = new()
         {
             ["amount"] = 0f, ["width"] = 1f, ["height"] = 1f, ["offset"] = 0f, ["round"] = 0.5f,
@@ -195,6 +266,7 @@ namespace VRoidPlus
         }
 
         private readonly Dictionary<int, MeshState> _states = new();
+        private readonly HashSet<int> _noseTouched = new();
         /// <summary>
         /// Fingerprint of every reshaped vertex set we wrote -> the un-reshaped original it was made from and
         /// the slider values used. VRoid sometimes makes a new mesh that is a copy of one we reshaped (while
@@ -266,7 +338,7 @@ namespace VRoidPlus
         private string Key() => string.Join("|", Sliders.Select(s => Get(s.Id).ToString("F3"))) + "|" +
                                 string.Join("|", new[] { "L", "R" }.SelectMany(side => SquishDefaults.Keys.Select(p => GetSquish(side, p).ToString("F3")))) + "|" +
                                 string.Join("|", Bulges.SelectMany(b => BulgeDefaults.Keys.Select(p => GetBulge(b, p).ToString("F3")))) + "|" +
-                                (Features.Seams.Active ? $"seam {Features.Seams.Amount:F3} {Features.Seams.WidthSetting:F3} {string.Join(",", Features.Seams.Selected.OrderBy(x => x))} v{Features.Seams.Version}" : "seam off");
+                                $"nose {NoseRound:F3}|" + (Features.Seams.Active ? $"seam {Features.Seams.Amount:F3} {Features.Seams.WidthSetting:F3} {string.Join(",", Features.Seams.Selected.OrderBy(x => x))} v{Features.Seams.Version}" : "seam off");
 
         /// <summary>smr instance id -> mesh instance id last seen (VRoid swapping a mesh shows up here at once)</summary>
         private readonly Dictionary<int, int> _meshOf = new();
@@ -806,6 +878,8 @@ namespace VRoidPlus
                 }
             }
             if (!any && Features.Seams.Affects(smr)) any = true;
+            bool nose = NoseRound > 0f && IsFaceMesh(smr);
+            if (nose) any = true;
             if (!any && !_states.ContainsKey(mesh.GetInstanceID())) { _unaffected.Add(mesh.GetInstanceID() + "|" + key); return; }
 
             int id = mesh.GetInstanceID();
@@ -966,6 +1040,17 @@ namespace VRoidPlus
                         for (int v = 0; v < result.Length; v++) result[v] += seam[v];
                 }
                 catch (Exception e) { Features.Seams.Info = "seam squish failed: " + e.Message; }
+            }
+
+            if (nose || (IsFaceMesh(smr) && _noseTouched.Contains(id)))
+            {
+                try
+                {
+                    var no = nose ? NoseOffsets(st.Original, bones, bind, rig, NoseRound) : null;
+                    if (no != null && no.Length == result.Length) for (int v = 0; v < result.Length; v++) result[v] += no[v];
+                    _noseTouched.Add(id);
+                }
+                catch (Exception e) { Plugin.Logger.LogWarning("Nose rounding: " + e.Message); }
             }
 
             mesh.vertices = result;
@@ -1172,7 +1257,7 @@ namespace VRoidPlus
         }
 
         /// <summary>A mesh's un-reshaped vertices (our record of its original), or its current ones.</summary>
-        private Vector3[] OriginalOf(Mesh m)
+        public Vector3[] OriginalOf(Mesh m)
         {
             if (m != null && _states.TryGetValue(m.GetInstanceID(), out var st) && st.Mesh == m && st.Original != null) return st.Original;
             return Copy.Vertices(m);

@@ -79,6 +79,10 @@ Every slider goes from 50% to 200%, and sliders acting on the same body part com
 
 Slider values and anchor choices belong to the open `.vroid` file. They're kept while you edit and stored only when you save the file in VRoid (Save or Save As). Opening another file loads its own settings; a new model starts with none. They're stored in `BepInEx\config\VRoidPlus\models\`, not inside the `.vroid` itself, so they stay on this PC.
 
+**Round nose tip** (Body tab, *Nose*): VRoid's noses come to a point; this gives the tip a rounder, softer cap (0% = VRoid's own). It finds the tip (the most forward point of the face's centre line below the eyes), fits a small sphere just behind it and pushes the sides of the point out onto it, blended out smoothly; the bridge, nostrils and lip stay. Applies in the editor, photo mode and exports; saved with the `.vroid` file.
+
+**Keep the toes under socks and bodysuits** (Body tab, *Feet*): VRoid swaps the foot for a toeless sock shape whenever it thinks socks are worn, including full-body suits. With this on, the real foot with toes is put back. The plugin keeps a copy of the foot from the last time VRoid showed the toes on this model (stored in the plugin's data folder), bound to the model's own foot bones; if there's no copy yet, take the item off once and put it back. Foot Size and the other body sliders still apply. If you change the foot in VRoid while the item is on, take the item off once to update the copy.
+
 ### Physics
 Makes hair, skirts and dresses, bust and other swaying parts flowier or springier: Stiffness (lower = flowier), Damping (lower = bouncier) and Gravity per category, as a percentage of VRoid's own settings. These settings affect photo mode, where VRoid runs the physics. Saved with the `.vroid` file.
 
@@ -88,10 +92,10 @@ Makes hair, skirts and dresses, bust and other swaying parts flowier or springie
 
 **Butt & thigh jiggle** (Physics tab, off by default), each with its own *Amount* slider (50–200%):
 
-- **Butt:** a physics bone in each buttock holding part of the skin, on a stiff, damped spring with no gravity and no collisions. The bone reaches from deep inside the pelvis to the buttock, aimed along the skin's average outward direction, so the skin slides along the surface as it moves and keeps its volume (no sinking in at the top). *Butt amount* sets how much skin it holds and how stiff it is (50% is what 200% was in 0.1.39).
+- **Butt:** one physics bone per cheek, each holding the skin of its cheek from the top of the thigh up to the navel line, on a stiff, damped spring with no gravity and no collisions. Each cheek's spring hangs on its own thigh, so leg swings as well as body movement set it jiggling, but the cheek itself stays on the pelvis and only copies the spring's wobble, so it never swings along with the leg. The bone reaches from deep inside the pelvis to the cheek, aimed along the skin's average outward direction, so the skin slides along the surface as it moves and keeps its volume. *Butt amount* sets how much skin it holds and how stiff it is.
 - **Thighs:** twist only. Each thigh gets a bone along its own axis that turns slightly around the thigh's length when the leg moves, at most 10° either way; it never bends or warps the leg. A hidden spring sticking out sideways drives it, and the bone copies only that spring's turn around the thigh. *Thigh amount* sets how loose the spring is and how much of its turn is copied.
 
-Clothing over the buttocks and thighs (skirts, shorts, tights, pants) moves with the jiggle so it doesn't clip: the closer it sits to the skin, the more it follows. Works in photo mode and is included in exported VRMs and VRoid Hub uploads; saved with the `.vroid` file. In exports, the thigh twist is a VRM 1.0 roll constraint (`VRMC_node_constraint`, limited by the constraint's weight rather than a hard 10° cap); VRM 0.x has no constraints, so VRM 0.x files get butt jiggle only.
+Clothing over the buttocks and thighs (skirts, shorts, tights, pants) moves with the jiggle so it doesn't clip: the closer it sits to the skin, the more it follows. Works in photo mode and is included in exported VRMs and VRoid Hub uploads; saved with the `.vroid` file. In VRM 1.0 exports the springs are on the hidden drivers and the skin bones follow them through `VRMC_node_constraint` constraints (rotation for the butt, roll for the thigh twist; the twist is limited by the constraint's weight rather than a hard 10° cap). VRM 0.x has no constraints, so there each cheek is a plain spring on the pelvis (body movement only, not the legs) and the thighs don't twist.
 
 ### Materials
 

@@ -144,6 +144,7 @@ namespace VRoidPlus
                 if (!internalCopy) _armedUntil = DateTime.UtcNow.AddSeconds(30);
                 if (internalCopy) return;
                 // Shape first (the clothing chains change skin weights, the shape is made with VRoid's weights).
+                Safe.Run("Export feet", () => Features.Feet.ApplyTo(root));   // before the reshape, so the toe foot gets it too
                 Safe.Run("Export reshape", () => Features.Body.ReshapeForExport(root));
                 string cloth = "";
                 Safe.Run("Export clothing physics", () => cloth = Features.Cloth.BuildForExport(root));
@@ -183,21 +184,34 @@ namespace VRoidPlus
                     LastExport += "; file: " + info;
                     if (withChains != null) { bytes = withChains; changed = true; }
                 }
-                if (Features.Jiggle.Roots.Count > 0)
+                if (Features.Jiggle.Roots.Count > 0 || Features.Jiggle.Twists.Count > 0)
                 {
                     var j = Features.Jiggle;
-                    var withJiggle = GlbSprings.AddJiggle(bytes, j.Roots, j.ButtStiffness, j.ButtDrag, Jiggle.HitRadius, out var jinfo);
+                    byte[] withJiggle;
+                    string jinfo;
+                    if (GlbSprings.IsVrm1(bytes))
+                    {
+                        // Springs on the hidden drivers; the skinned bones follow them through constraints.
+                        var springs = new List<(IReadOnlyCollection<string>, float, float)>
+                        {
+                            (j.ButtDrivers, j.ButtStiffness, j.ButtDrag),
+                            (j.Drivers, j.ThighStiffness, j.ThighDrag),
+                        };
+                        var links = j.ButtLinks.Select(kv => (kv.Key, kv.Value, "rotation", 1f))
+                            .Concat(j.Twists.Select(kv => (kv.Key, kv.Value, "roll", j.TwistGain))).ToList();
+                        withJiggle = GlbSprings.AddConstraintRig(bytes, springs, links, Jiggle.HitRadius, out jinfo);
+                    }
+                    else
+                    {
+                        // VRM 0.x has no constraints: the butt bones themselves become springs (pelvis movement
+                        // only), and the thighs stay still (a plain spring would bend them).
+                        string bi = "no butt jiggle";
+                        withJiggle = j.Roots.Count > 0 ? GlbSprings.AddJiggle(bytes, j.Roots, j.ButtStiffness, j.ButtDrag, Jiggle.HitRadius, out bi) : null;
+                        jinfo = bi + "; VRM 0.x: no thigh twist, butt moves with the pelvis only";
+                    }
                     Plugin.Logger.LogInfo("Export file jiggle: " + jinfo);
                     LastExport += "; jiggle: " + jinfo;
                     if (withJiggle != null) { bytes = withJiggle; changed = true; }
-                }
-                if (Features.Jiggle.Twists.Count > 0)
-                {
-                    var j = Features.Jiggle;
-                    var withTwist = GlbSprings.AddTwists(bytes, j.Twists, j.ThighStiffness, j.ThighDrag, Jiggle.HitRadius, j.TwistGain, out var tinfo);
-                    Plugin.Logger.LogInfo("Export file thigh twist: " + tinfo);
-                    LastExport += "; thigh twist: " + tinfo;
-                    if (withTwist != null) { bytes = withTwist; changed = true; }
                 }
                 // After the chains, so they get the fitted colliders too.
                 var withColliders = GlbColliders.Apply(bytes, spec, out var cinfo);

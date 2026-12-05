@@ -88,8 +88,9 @@ namespace VRoidPlus
             public readonly List<GameObject> Created = new();
             /// <summary>Other meshes this build changed too (clothing over the jiggle areas).</summary>
             public readonly List<Built> Also = new();
-            /// <summary>Thigh twist bones: each copies its driver's turn around its own Y axis (both rest at Rest).</summary>
-            public readonly List<(Transform bone, Transform driver, Quaternion rest)> Twists = new();
+            /// <summary>Jiggle bones driven by a hidden spring: a thigh twist bone copies its driver's turn about its
+            /// own Y only (roll); a butt bone copies its driver's whole spring deflection (rotation).</summary>
+            public readonly List<(Transform bone, Transform driver, Quaternion restBone, Quaternion restDriver, bool roll)> Twists = new();
         }
 
         /// <summary>Every frame: the thigh jiggle bones take the twist (only) of their spring drivers, limited.</summary>
@@ -99,12 +100,20 @@ namespace VRoidPlus
             var J = Features.Jiggle;
             float gain = J.TwistGain, max = Jiggle.MaxTwist * Mathf.Deg2Rad;
             foreach (var b in _jiggles.Values)
-                foreach (var (bone, driver, rest) in b.Twists)
+                foreach (var (bone, driver, rest, restDriver, roll) in b.Twists)
                 {
                     if (bone == null || driver == null) continue;
                     var q = driver.localRotation;
-                    // The driver's turn since rest, in its rest frame: conj(rest) * q; its twist about Y.
-                    var d = Mul(Conj(rest), q);
+                    // The driver's turn since rest, in its rest frame: conj(rest) * q.
+                    var d = Mul(Conj(restDriver), q);
+                    if (!roll)
+                    {
+                        // Butt: the spring's deflection only (the driver hangs on the thigh, so a swinging leg
+                        // sets it wobbling; the bone itself stays on the pelvis and never follows the leg).
+                        bone.localRotation = Mul(rest, d);
+                        continue;
+                    }
+                    // Thigh: its twist about Y only, limited.
                     float ang = 2f * (float)Math.Atan2(d.y, d.w);
                     if (ang > Math.PI) ang -= 2f * (float)Math.PI; else if (ang < -Math.PI) ang += 2f * (float)Math.PI;
                     ang = Math.Clamp(ang * gain, -max, max);
@@ -118,6 +127,20 @@ namespace VRoidPlus
             a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
             a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
             a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z);
+        /// <summary>The rotation part of a (rigid) matrix.</summary>
+        private static Quaternion QuatOf(Matrix4x4 m)
+        {
+            var x = new Vector3(m.m00, m.m10, m.m20).normalized; var y = new Vector3(m.m01, m.m11, m.m21).normalized; var z = new Vector3(m.m02, m.m12, m.m22).normalized;
+            float tr = x.x + y.y + z.z;
+            Quaternion q;
+            if (tr > 0) { float s = (float)Math.Sqrt(tr + 1f) * 2f; q = new Quaternion((y.z - z.y) / s, (z.x - x.z) / s, (x.y - y.x) / s, 0.25f * s); }
+            else if (x.x > y.y && x.x > z.z) { float s = (float)Math.Sqrt(1f + x.x - y.y - z.z) * 2f; q = new Quaternion(0.25f * s, (y.x + x.y) / s, (z.x + x.z) / s, (y.z - z.y) / s); }
+            else if (y.y > z.z) { float s = (float)Math.Sqrt(1f + y.y - x.x - z.z) * 2f; q = new Quaternion((y.x + x.y) / s, 0.25f * s, (z.y + y.z) / s, (z.x - x.z) / s); }
+            else { float s = (float)Math.Sqrt(1f + z.z - x.x - y.y) * 2f; q = new Quaternion((z.x + x.z) / s, (z.y + y.z) / s, 0.25f * s, (x.y - y.x) / s); }
+            float n = (float)Math.Sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+            return new Quaternion(q.x / n, q.y / n, q.z / n, q.w / n);
+        }
+
         /// <summary>The rotation turning +Y onto <paramref name="to"/> (unit).</summary>
         private static Quaternion YTo(Vector3 to)
         {
@@ -742,7 +765,8 @@ namespace VRoidPlus
 
             // The jiggle bones: (parent index, pivot in mesh space, tail direction in mesh space, per-vertex weight).
             // Thigh specs twist: tail = the thigh's axis, drv = where the hidden spring driver points (sideways).
-            var specs = new List<(string name, int parent, Vector3 pivot, Vector3 tail, float[] w, Vector3 drv)>();
+            // Butt specs: drvParent = the thigh the hidden spring driver hangs on.
+            var specs = new List<(string name, int parent, Vector3 pivot, Vector3 tail, float[] w, Vector3 drv, int drvParent)>();
             foreach (var (side, iLeg, iKnee) in new[] { ("L", iL, iLk), ("R", iR, iRk) })
             {
                 var leg = P(iLeg);
@@ -753,8 +777,9 @@ namespace VRoidPlus
                 float sideSign = side == "R" ? 1f : -1f;
                 if (J.Butt)
                 {
-                    // The buttock: behind the hip joints, on this side, from the waist to the top of the thigh.
-                    float hTop = Vector3.Dot(P(iHips) - leg, up) + 0.03f;
+                    // The buttock: behind the hip joints, on this side, from the top of the thigh up to the navel's
+                    // height (the spine joint, where VRoid's waist is).
+                    float hTop = Vector3.Dot(P(iSpine) - leg, up);
                     var region = new List<int>();
                     for (int v = 0; v < verts.Length; v++)
                     {
@@ -777,15 +802,24 @@ namespace VRoidPlus
                         // (the hip joints' plane, the midline, the waist) so there's no crease where it stops.
                         float fall = R * 1.6f;
                         float midX = Vector3.Dot(P(iHips), right);
+                        // Upwards the falloff reaches all the way to the top of the buttock (the navel line).
+                        float ch = Vector3.Dot(c - leg, up);
+                        float above = Math.Max(hTop - ch, fall * 0.6f);
                         var w = new float[verts.Length];
                         foreach (var v in region)
                         {
                             var d = verts[v] - leg;
+                            float h = Vector3.Dot(d, up);
                             float edge = Smooth((-Vector3.Dot(d, fwd) - 0.01f) / 0.05f)
                                        * Smooth(((Vector3.Dot(verts[v], right) - midX) * sideSign - 0.01f) / 0.03f)
-                                       * Smooth((hTop - Vector3.Dot(d, up)) / 0.05f)
-                                       * Smooth((Vector3.Dot(d, up) + 0.45f * thigh) / 0.05f);
-                            w[v] = J.ButtWeight * Smooth(1f - (verts[v] - c).magnitude / fall) * edge;
+                                       * Smooth((hTop - h) / 0.03f)
+                                       * Smooth((h + 0.45f * thigh) / 0.05f);
+                            var dc = verts[v] - c;
+                            float dv = Vector3.Dot(dc, up);
+                            float dvn = dv > 0 ? dv / above : dv / fall;
+                            var flat = dc - up * dv;
+                            float e = (float)Math.Sqrt(dvn * dvn + flat.sqrMagnitude / (fall * fall));
+                            w[v] = J.ButtWeight * Smooth(1f - e) * edge;
                         }
                         // Keep the volume: the bone (pivot far inside, tip near the buttock's centre) points along
                         // the moving skin's average outward direction S, so every way the spring can swing slides
@@ -808,7 +842,7 @@ namespace VRoidPlus
                             tail = Sh * reach;
                         }
                         else { pivot = c + fwd * reach; tail = -fwd * reach; }
-                        specs.Add(($"J_Sec_{side}_ButtJiggle", iHips, pivot, tail, w, Vector3.zero));
+                        specs.Add(($"J_Sec_{side}_ButtJiggle", iHips, pivot, tail, w, Vector3.zero, iLeg));
                     }
                 }
                 if (J.Thighs)
@@ -825,7 +859,7 @@ namespace VRoidPlus
                         if (f <= 0) continue;
                         w[v] = Jiggle.ThighWeight * f; n++;
                     }
-                    if (n >= 20) specs.Add(($"J_Sec_{side}_ThighJiggle", iLeg, leg + legDir * thigh * 0.5f, legDir, w, Vector3.ProjectOnPlane(right * sideSign, legDir).normalized));
+                    if (n >= 20) specs.Add(($"J_Sec_{side}_ThighJiggle", iLeg, leg + legDir * thigh * 0.5f, legDir, w, Vector3.ProjectOnPlane(right * sideSign, legDir).normalized, iLeg));
                 }
             }
             if (specs.Count == 0) { J.Status = "no butt/thigh area found on the body"; return null; }
@@ -842,6 +876,7 @@ namespace VRoidPlus
             var roots = new List<Transform>();
             var extra = new List<(int bone, float[] w)>();
             var drivers = new List<Transform>();
+            var buttDrivers = new List<Transform>();
             var locals = new List<Matrix4x4>();
             Transform Make(string nm, Transform parent, Vector3 lp, Quaternion lr)
             {
@@ -863,12 +898,27 @@ namespace VRoidPlus
                 Quaternion rot;
                 if (sp.drv == Vector3.zero)
                 {
-                    // Butt: swings; the spring moves this bone itself (tip unweighted).
+                    // Butt: the skinned bone sits on the pelvis (with an unweighted tip, so VRM 0.x exports can
+                    // make it a plain spring). Its hidden driver - same place, same world orientation - hangs on
+                    // the thigh and is the spring: hip and leg movement both set it wobbling, and the bone copies
+                    // only that wobble (its deflection), so the cheek never swings along with the leg.
                     rot = Quaternion.identity;
+                    float len = Math.Max(sp.tail.magnitude, 0.06f);
                     bone = Make(sp.name + "1", parent, pos, rot);
-                    Make(sp.name + "2", bone, Dir(sp.tail) * Math.Max(sp.tail.magnitude, 0.06f), Quaternion.identity);
+                    Make(sp.name + "2", bone, Dir(sp.tail) * len, Quaternion.identity);
                     roots.Add(bone);
                     J.Roots.Add(bone.name);
+                    var tBind = bind[sp.drvParent];
+                    var dpos = tBind.MultiplyPoint3x4(sp.pivot);
+                    var drot = QuatOf(tBind * BodyColliders.Inverse(pBind));     // the pelvis's orientation, seen from the thigh
+                    var drv = Make(sp.name + "Driver1", bones[sp.drvParent], dpos, drot);
+                    var tdir = (tBind.MultiplyPoint3x4(sp.pivot + sp.tail) - dpos).normalized * len;
+                    Make(sp.name + "Driver2", drv, Rotate(Conj(drot), tdir), Quaternion.identity);
+                    built.Created.Add(drv.gameObject);
+                    buttDrivers.Add(drv);
+                    J.ButtDrivers.Add(drv.name);
+                    J.ButtLinks[bone.name] = drv.name;
+                    built.Twists.Add((bone, drv, rot, drot, false));
                 }
                 else
                 {
@@ -883,7 +933,7 @@ namespace VRoidPlus
                     drivers.Add(drv);
                     J.Drivers.Add(drv.name);
                     J.Twists[bone.name] = drv.name;
-                    built.Twists.Add((bone, drv, rot));
+                    built.Twists.Add((bone, drv, rot, rot, true));
                 }
                 built.Created.Add(bone.gameObject);
                 extra.Add((newBones.Count, sp.w));
@@ -961,7 +1011,7 @@ namespace VRoidPlus
                 rootsProp.SetValue(spring, rl);
                 try { UnityReflect.Call(spring, "Setup", true); } catch { }
             }
-            Spring("secondary_Jiggle", roots, J.ButtStiffness, J.ButtDrag);
+            Spring("secondary_Jiggle", buttDrivers, J.ButtStiffness, J.ButtDrag);
             Spring("secondary_ThighTwist", drivers, J.ThighStiffness, J.ThighDrag);
             return built;
         }

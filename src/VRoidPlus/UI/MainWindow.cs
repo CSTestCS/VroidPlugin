@@ -603,6 +603,24 @@ namespace VRoidPlus
             { s.ShowBulges = !s.ShowBulges; Settings.Save(); }
             if (s.ShowBulges) changed |= DrawBulges(body);
 
+            Header("Nose");
+            Ui.BeginRow(110);
+            Ui.Label("Round nose tip", Ui.Wrap, 150);
+            var nr = Ui.Slider(body.NoseRound, 0f, 1f);
+            Ui.Label($"{nr * 100:F0}%", Ui.Wrap, 48);
+            if (Ui.Button("Reset", 52)) nr = 0f;
+            Ui.EndRow();
+            nr = Mathf.Round(nr * 100f) / 100f;
+            if (!Mathf.Approximately(nr, body.NoseRound)) { body.SetNoseRound(nr); changed = true; }
+            Hint("    0% = VRoid's own pointed tip. Higher values give the tip a rounder, softer cap; the bridge and nostrils stay as they are.");
+
+            Header("Feet");
+            var feet = Features.Feet;
+            var toes = Ui.Toggle(feet.On, "Keep the toes under socks and bodysuits");
+            if (toes != feet.On) feet.Set(toes);
+            Hint("    VRoid swaps the foot for a toeless sock shape when it thinks socks are worn, full-body suits included. With this on, the real foot with toes is put back. It's taken from the last time VRoid showed the toes on this model: if there's none yet, take the item off once and put it back. If you change the foot in VRoid while the item is on, take the item off once again to update the copy.");
+            Hint("    Status: " + feet.Status);
+
             Ui.Space(4);
             var seams = Features.Seams;
             if (Ui.Button(s.ShowSeams ? "Hide seam squish" : $"Seam squish (underwear, shorts)...{(seams.Active ? " - on" : "")}", 0))
@@ -610,7 +628,7 @@ namespace VRoidPlus
             if (s.ShowSeams) DrawSeams();
 
             Ui.Space(4);
-            if (Ui.Button("Reset all to 100%", 140)) { body.ResetAll(); changed = true; }
+            if (Ui.Button("Reset all to 100%", 140)) { body.ResetAll(); body.SetNoseRound(0f); changed = true; }
             if (changed) body.MarkDirty();
         }
 

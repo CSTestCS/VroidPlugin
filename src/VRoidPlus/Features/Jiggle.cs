@@ -37,7 +37,7 @@ namespace VRoidPlus
         public void Reset() { foreach (var k in File.Values.Keys.Where(k => k.StartsWith("phys.jiggle.", StringComparison.Ordinal)).ToList()) File.Values.Remove(k); }
 
         /// <summary>What's wanted now (null = off); the bones are rebuilt when this changes.</summary>
-        public string Signature => AnyOn ? $"jiggle3|{(Butt ? 1 : 0)}|{(Thighs ? 1 : 0)}|{ButtAmount:F2}|{ThighAmount:F2}" : null;
+        public string Signature => AnyOn ? $"jiggle4|{(Butt ? 1 : 0)}|{(Thighs ? 1 : 0)}|{ButtAmount:F2}|{ThighAmount:F2}" : null;
 
         private static float T(float amount) => (amount - 0.5f) / 1.5f;   // 0 at 50%, 1 at 200%
 
@@ -62,6 +62,9 @@ namespace VRoidPlus
 
         /// <summary>First bone of each butt jiggle chain made this session (the export hook registers them as springs).</summary>
         public readonly HashSet<string> Roots = new();
+        /// <summary>The butt bones' spring drivers (on the thighs) and bone -> driver (VRM 1.0 rotation constraints).</summary>
+        public readonly HashSet<string> ButtDrivers = new();
+        public readonly Dictionary<string, string> ButtLinks = new();
         /// <summary>The thighs' spring drivers (registered as springs in exports).</summary>
         public readonly HashSet<string> Drivers = new();
         /// <summary>Thigh twist bone name -> its driver's name (exported as VRM 1.0 roll constraints).</summary>

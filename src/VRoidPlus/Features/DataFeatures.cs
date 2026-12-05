@@ -198,6 +198,7 @@ namespace VRoidPlus
         public static readonly MaterialEdits Materials = new();
         public static readonly BodyColliders Colliders = new();
         public static readonly SeamSquish Seams = new();
+        public static readonly FootSwap Feet = new();
 
         public static void Update()
         {
@@ -211,6 +212,7 @@ namespace VRoidPlus
             Safe.Run("Physics", Physics.Update);
             Safe.Run("Colliders", Colliders.Update);
             Safe.Run("Materials", Materials.Update);
+            Safe.Run("Feet", Feet.Update);
         }
 
         private static string _lastRevision = "";
