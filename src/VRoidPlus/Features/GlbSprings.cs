@@ -163,6 +163,75 @@ namespace VRoidPlus
             return Rebuild(glb, jsonLen, root);
         }
 
+        /// <summary>
+        /// Registers the plugin's butt/thigh jiggle bones as springs of their own: their settings (very stiff,
+        /// damped, no gravity) and no colliders. Returns the new file, or null when nothing needed adding.
+        /// </summary>
+        public static byte[] AddJiggle(byte[] glb, IReadOnlyCollection<string> roots, float stiffness, float drag, float hitRadius, out string info)
+        {
+            info = "";
+            var root = ParseJson(glb, out var jsonLen);
+            if (root?["nodes"] is not JsonArray nodes) { info = "not a GLB"; return null; }
+            if (roots == null || roots.Count == 0) { info = "no jiggle bones"; return null; }
+            var names = nodes.Select(n => (string)n?["name"] ?? "").ToArray();
+            var children = nodes.Select(n => (n?["children"] as JsonArray)?.Select(c => (int)c).ToArray() ?? Array.Empty<int>()).ToArray();
+            var patterns = roots.Distinct().Select(r => new Regex("^" + Regex.Escape(r) + @"(_\d+)?$")).ToList();
+            var found = Enumerable.Range(0, names.Length).Where(i => patterns.Any(p => p.IsMatch(names[i])) && children[i].Length > 0).ToList();
+            if (found.Count == 0) { info = "the jiggle bones aren't in the file"; return null; }
+            var exts = root["extensions"] as JsonObject;
+            if (exts?["VRMC_springBone"] is JsonObject sb)
+            {
+                var springs = sb["springs"] as JsonArray;
+                if (springs == null) sb["springs"] = springs = new JsonArray();
+                var inSpring = new HashSet<int>(springs.OfType<JsonObject>().SelectMany(sp => (sp["joints"] as JsonArray)?.Select(j => j?["node"] is JsonNode n ? (int)n : -1) ?? Enumerable.Empty<int>()));
+                int added = 0;
+                foreach (var i in found.Where(i => !inSpring.Contains(i)))
+                {
+                    var joints = new JsonArray
+                    {
+                        new JsonObject
+                        {
+                            ["node"] = i, ["hitRadius"] = hitRadius, ["stiffness"] = stiffness, ["gravityPower"] = 0,
+                            ["gravityDir"] = new JsonArray(0, -1, 0), ["dragForce"] = drag,
+                        },
+                    };
+                    for (int cur = i; children[cur].Length == 1 && joints.Count < 8;) { cur = children[cur][0]; joints.Add(new JsonObject { ["node"] = cur }); }
+                    if (joints.Count < 2) joints.Add(new JsonObject { ["node"] = children[i][0] });
+                    springs.Add(new JsonObject { ["name"] = "VRoidPlus jiggle", ["joints"] = joints });
+                    added++;
+                }
+                if (added == 0) { info = "jiggle already registered (1.0)"; return null; }
+                info = $"added {added} jiggle springs (1.0)";
+                return Rebuild(glb, jsonLen, root);
+            }
+            if (exts?["VRM"] is JsonObject vrm0)
+            {
+                var sec = vrm0["secondaryAnimation"] as JsonObject;
+                if (sec == null) vrm0["secondaryAnimation"] = sec = new JsonObject();
+                var groups = sec["boneGroups"] as JsonArray;
+                if (groups == null) sec["boneGroups"] = groups = new JsonArray();
+                if (sec["colliderGroups"] == null) sec["colliderGroups"] = new JsonArray();
+                var covered = new HashSet<int>();
+                void Cover(int n) { if (n < 0 || n >= children.Length || !covered.Add(n)) return; foreach (var c in children[n]) Cover(c); }
+                foreach (var g in groups.OfType<JsonObject>()) if (g["bones"] is JsonArray bs) foreach (var b in bs) if (b != null) Cover((int)b);
+                var add = found.Where(i => !covered.Contains(i)).ToList();
+                if (add.Count == 0) { info = "jiggle already registered (0.x)"; return null; }
+                groups.Add(new JsonObject
+                {
+                    ["comment"] = "VRoidPlus jiggle",
+                    ["stiffiness"] = stiffness, ["gravityPower"] = 0,
+                    ["gravityDir"] = new JsonObject { ["x"] = 0, ["y"] = -1, ["z"] = 0 },
+                    ["dragForce"] = drag, ["center"] = -1, ["hitRadius"] = hitRadius,
+                    ["bones"] = new JsonArray(add.Select(i => (JsonNode)i).ToArray()),
+                    ["colliderGroups"] = new JsonArray(),
+                });
+                info = $"added {add.Count} jiggle bones (0.x)";
+                return Rebuild(glb, jsonLen, root);
+            }
+            info = "no spring bone data";
+            return null;
+        }
+
         private static readonly Regex VRoidSkirtBone = new(@"(^|transferable_)J_Sec_[LRC]_Skirt", RegexOptions.Compiled);
 
         /// <summary>
@@ -173,7 +242,7 @@ namespace VRoidPlus
         private static int TemplateScore(string label, IEnumerable<int> nodes, string[] names, bool hasColliders)
         {
             label ??= "";
-            if (label == "VRoidPlus clothing") return -1000;
+            if (label == "VRoidPlus clothing" || label == "VRoidPlus jiggle") return -1000;
             int score = 0;
             if (string.Equals(label, "Skirt", StringComparison.OrdinalIgnoreCase)) score += 100;
             else if (label.IndexOf("Skirt", StringComparison.OrdinalIgnoreCase) >= 0) score += 5;

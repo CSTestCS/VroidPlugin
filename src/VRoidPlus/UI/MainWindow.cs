@@ -272,10 +272,11 @@ namespace VRoidPlus
             Hint((mf.Path != null ? $"Settings for {System.IO.Path.GetFileName(mf.Path)}" : "Settings for this new character") +
                  ": saved together with the .vroid file when you save it in VRoid" + (mf.HasUnsavedChanges ? " - you have unsaved VRoid Plus changes." : "."));
             Hint("Status: " + ph.Info);
-            if (Ui.Button("Reset all physics to VRoid's defaults", 270)) { ph.ResetAllSettings(); Features.Colliders.ResetSettings(); }
+            if (Ui.Button("Reset all physics to VRoid's defaults", 270)) { ph.ResetAllSettings(); Features.Colliders.ResetSettings(); Features.Jiggle.Reset(); }
             if (Ui.Button("Reset physics (if something looks stuck)", 270)) ph.ResetAll();
             DrawClothPhysics();
             DrawColliders();
+            DrawJiggle();
             foreach (var (cat, label) in PhysicsTuning.Categories)
             {
                 Ui.BeginRow(130);
@@ -324,6 +325,27 @@ namespace VRoidPlus
             Ui.Label("Detail (more spheres = closer fit, a little more physics work)", Ui.Wrap);
             if (Ui.Button("Detail: " + BodyColliders.DetailLabels[col.Detail], 186)) col.SetDetail((col.Detail + 1) % 3);
             Ui.EndRow();
+        }
+
+        private void DrawJiggle()
+        {
+            var j = Features.Jiggle;
+            Header("Butt & thigh jiggle");
+            Hint("Off unless you turn it on. Adds a small, very stiff physics bone in each buttock and/or thigh: just the slightest reaction to movement. These never collide with anything (neither do the bust's), so the body collisions can't shove them around. Works in photo mode and goes into exports and VRoid Hub uploads. Saved with the .vroid file.");
+            Hint("Status: " + j.Status);
+            var b = Ui.Toggle(j.Butt, "Butt jiggle");
+            if (b != j.Butt) j.SetButt(b);
+            var t = Ui.Toggle(j.Thighs, "Thigh jiggle");
+            if (t != j.Thighs) j.SetThighs(t);
+            if (!j.AnyOn) return;
+            Ui.BeginRow(110);
+            Ui.Label("Amount (still subtle at the top)", Ui.Wrap, 170);
+            var a = Ui.Slider(j.Amount, 0.5f, 2f);
+            Ui.Label($"{a * 100:F0}%", Ui.Wrap, 48);
+            if (Ui.Button("Reset", 52)) a = 1f;
+            Ui.EndRow();
+            a = Mathf.Round(a * 20f) / 20f;
+            if (!Mathf.Approximately(a, j.Amount)) { j.SetAmount(a); Features.Cloth.Changed(); }
         }
 
         private float _clothListTime;

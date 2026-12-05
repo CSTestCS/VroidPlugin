@@ -118,6 +118,7 @@ namespace VRoidPlus
                     _springs[id] = sp;
                 }
                 perCat[sp.Category] = perCat.TryGetValue(sp.Category, out var n) ? n + 1 : 1;
+                if (sp.Category == "jiggle") continue;
 
                 float s = Get(sp.Category, "stiff"), dr = Get(sp.Category, "drag"), g = Get(sp.Category, "gravity");
                 var key = $"{s:F3}|{dr:F3}|{g:F3}";
@@ -190,6 +191,7 @@ namespace VRoidPlus
             catch { }
             var all = string.Join(" ", names);
             bool Has(params string[] words) => words.Any(wd => all.IndexOf(wd, StringComparison.OrdinalIgnoreCase) >= 0);
+            if (Has("Jiggle")) return "jiggle";   // the plugin's butt/thigh jiggle has its own settings
             if (Has("Hair")) return "hair";
             if (Has("Bust", "Breast")) return "bust";
             if (Has("Skirt", "Dress", "Onepiece", "Coat", "Cape", "Robe", "Hem")) return "skirt";

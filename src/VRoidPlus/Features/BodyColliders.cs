@@ -58,12 +58,12 @@ namespace VRoidPlus
 
         // ------------------------------------------------------------------ fitting
 
-        public class Sphere { public HumanBodyBones Bone; public Vector3 Center; public float Radius; }
-        /// <summary>Spheres in the source model's root space at rest.</summary>
-        public List<Sphere> Spheres = new();
-        public readonly Dictionary<HumanBodyBones, Vector3> BonePos = new();
+        /// <summary>A fitted sphere: its bone, its centre in that bone's own frame, its radius.</summary>
+        public struct Sphere { public HumanBodyBones Bone; public Vector3 Local; public float Radius; }
+        private class ModelFit { public string Key = ""; public List<Sphere> Spheres = new(); public int Version; }
+        /// <summary>Per photo mode model: fitted to that model's own body mesh and skeleton.</summary>
+        private readonly Dictionary<int, ModelFit> _fits = new();
         public string Info = "not run yet";
-        private string _fitKey = "";
         private float _fitDue;
         private int _fitVersion;
 
@@ -73,188 +73,89 @@ namespace VRoidPlus
         private string WantKey(Animator a, SkinnedMeshRenderer body) =>
             $"{a.GetInstanceID()}|{body.sharedMesh.GetInstanceID()}|{Features.Body.ShapeKey}|{Fit:F2}|{Detail}";
 
-        /// <summary>Fits now if the body changed (used right before an export).</summary>
-        public void EnsureFitted()
-        {
-            var a = Avatar.Animator;
-            if (a == null || !AnyOn) return;
-            var body = BodyOf(a);
-            if (body == null) return;
-            var key = WantKey(a, body);
-            if (key != _fitKey) { FitNow(a, body); _fitKey = key; _fitDue = 0; }
-        }
-
         /// <summary>Inverse of an affine matrix (rotation/scale + translation), without Unity's native call.</summary>
         internal static Matrix4x4 Inverse(Matrix4x4 m)
         {
-            float a00 = m.m00, a01 = m.m01, a02 = m.m02, a10 = m.m10, a11 = m.m11, a12 = m.m12, a20 = m.m20, a21 = m.m21, a22 = m.m22;
-            float det = a00 * (a11 * a22 - a12 * a21) - a01 * (a10 * a22 - a12 * a20) + a02 * (a10 * a21 - a11 * a20);
-            var r = new Matrix4x4();
-            if (Math.Abs(det) < 1e-12f) { r.m00 = r.m11 = r.m22 = r.m33 = 1; return r; }
-            r.m00 = (a11 * a22 - a12 * a21) / det; r.m01 = (a02 * a21 - a01 * a22) / det; r.m02 = (a01 * a12 - a02 * a11) / det;
-            r.m10 = (a12 * a20 - a10 * a22) / det; r.m11 = (a00 * a22 - a02 * a20) / det; r.m12 = (a02 * a10 - a00 * a12) / det;
-            r.m20 = (a10 * a21 - a11 * a20) / det; r.m21 = (a01 * a20 - a00 * a21) / det; r.m22 = (a00 * a11 - a01 * a10) / det;
-            r.m03 = -(r.m00 * m.m03 + r.m01 * m.m13 + r.m02 * m.m23);
-            r.m13 = -(r.m10 * m.m03 + r.m11 * m.m13 + r.m12 * m.m23);
-            r.m23 = -(r.m20 * m.m03 + r.m21 * m.m13 + r.m22 * m.m23);
-            r.m33 = 1;
+            var a = ToAffine(m).Inverse();
+            var r = Matrix4x4.identity;
+            r.m00 = a.X.X; r.m10 = a.X.Y; r.m20 = a.X.Z;
+            r.m01 = a.Y.X; r.m11 = a.Y.Y; r.m21 = a.Y.Z;
+            r.m02 = a.Z.X; r.m12 = a.Z.Y; r.m22 = a.Z.Z;
+            r.m03 = a.T.X; r.m13 = a.T.Y; r.m23 = a.T.Z;
             return r;
         }
 
-        private static Matrix4x4 MeshToRoot(SkinnedMeshRenderer smr, Transform root) =>
-            (Matrix4x4)UnityReflect.Get(root, "worldToLocalMatrix") * (Matrix4x4)UnityReflect.Get(smr.transform, "localToWorldMatrix");
+        private static Affine ToAffine(Matrix4x4 m) => new Affine
+        {
+            X = new System.Numerics.Vector3(m.m00, m.m10, m.m20),
+            Y = new System.Numerics.Vector3(m.m01, m.m11, m.m21),
+            Z = new System.Numerics.Vector3(m.m02, m.m12, m.m22),
+            T = new System.Numerics.Vector3(m.m03, m.m13, m.m23),
+        };
+
+        private static readonly Dictionary<string, HumanBodyBones> ByVrmName =
+            Enum.GetValues(typeof(HumanBodyBones)).Cast<HumanBodyBones>().Where(b => b != LastBone).ToDictionary(VrmName, b => b);
 
         /// <summary>
-        /// Each humanoid bone's frame at rest, in the model's root space, from the skinned meshes' bind poses
-        /// (so it's right even while the model is posed).
+        /// Fits the spheres to this model's own body mesh, in its bind pose (the shape it's skinned from), and
+        /// keeps each sphere in its bone's own frame - so it follows the bone however the model is posed.
         /// </summary>
-        private static Dictionary<int, Matrix4x4> RestFrames(Animator a)
-        {
-            var want = new HashSet<int>();
-            for (var b = Hips; b < LastBone; b++) { var t = a.GetBoneTransform(b); if (t != null) want.Add(t.GetInstanceID()); }
-            var res = new Dictionary<int, Matrix4x4>();
-            var smrs = a.GetComponentsInChildren<SkinnedMeshRenderer>(true).Where(s => s != null && s.sharedMesh != null)
-                        .OrderByDescending(s => s.gameObject.name == "Body").ToList();
-            foreach (var smr in smrs)
-            {
-                var bones = smr.bones;
-                var bind = Copy.BindPoses(smr.sharedMesh);
-                if (bind.Length != bones.Length) continue;
-                Matrix4x4? m2r = null;
-                for (int i = 0; i < bones.Length; i++)
-                {
-                    var t = bones[i];
-                    if (t == null) continue;
-                    var id = t.GetInstanceID();
-                    if (!want.Contains(id) || res.ContainsKey(id)) continue;
-                    m2r ??= MeshToRoot(smr, a.transform);
-                    res[id] = m2r.Value * Inverse(bind[i]);
-                }
-                if (res.Count >= want.Count) break;
-            }
-            return res;
-        }
-
-        private static IEnumerable<(HumanBodyBones a, HumanBodyBones b, bool torso)> Segments(Animator an)
-        {
-            var chain = new[] { Hips, Spine, Chest, UpperChest, Neck, Head }.Where(b => an.GetBoneTransform(b) != null).ToList();
-            for (int i = 0; i + 1 < chain.Count; i++) yield return (chain[i], chain[i + 1], chain[i] != Neck);
-            foreach (var (x, y) in new[] { (LeftUpperLeg, LeftLowerLeg), (RightUpperLeg, RightLowerLeg), (LeftLowerLeg, LeftFoot), (RightLowerLeg, RightFoot),
-                                           (LeftUpperArm, LeftLowerArm), (RightUpperArm, RightLowerArm), (LeftLowerArm, LeftHand), (RightLowerArm, RightHand) })
-                if (an.GetBoneTransform(x) != null && an.GetBoneTransform(y) != null) yield return (x, y, false);
-        }
-
-        private void FitNow(Animator a, SkinnedMeshRenderer body)
+        private ModelFit FitNow(Animator a, SkinnedMeshRenderer body)
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
+            var fit = new ModelFit();
             var mesh = body.sharedMesh;
             var verts = Copy.Vertices(mesh);
             var weights = Copy.BoneWeights(mesh);
+            var bind = Copy.BindPoses(mesh);
             var bones = body.bones;
-            if (weights.Length != verts.Length) { Info = "the body mesh's skin data doesn't line up"; Spheres = new List<Sphere>(); return; }
+            if (weights.Length != verts.Length || bind.Length != bones.Length) { Info = "the body mesh's skin data doesn't line up"; return fit; }
             var human = new Dictionary<int, HumanBodyBones>();
             for (var b = Hips; b < LastBone; b++) { var t = a.GetBoneTransform(b); if (t != null) human[t.GetInstanceID()] = b; }
-            var rest = RestFrames(a);
-            BonePos.Clear();
-            foreach (var kv in human)
-            {
-                var t = a.GetBoneTransform(kv.Value);
-                BonePos[kv.Value] = rest.TryGetValue(kv.Key, out var m) ? new Vector3(m.m03, m.m13, m.m23) : ((Matrix4x4)UnityReflect.Get(a.transform, "worldToLocalMatrix")).MultiplyPoint3x4(t.position);
-            }
-            // Each mesh bone's humanoid owner; physics bones (bust...) and anything under them don't count.
-            var owner = new int[bones.Length];
+
+            // Each mesh bone's humanoid owner (physics bones like the bust's, and what's under them, don't count),
+            // and each humanoid bone's rest frame in mesh space.
+            var owner = new string[bones.Length];
+            var frames = new Dictionary<string, Affine>();
             for (int i = 0; i < bones.Length; i++)
             {
-                owner[i] = -1;
+                if (bones[i] == null) continue;
+                if (human.TryGetValue(bones[i].GetInstanceID(), out var own)) frames[VrmName(own)] = ToAffine(bind[i]).Inverse();
                 for (var p = bones[i]; p != null; p = p.parent)
                 {
-                    if (p.name.StartsWith("J_Sec_", StringComparison.Ordinal)) break;
-                    if (human.TryGetValue(p.GetInstanceID(), out var hb)) { owner[i] = (int)hb; break; }
+                    if (p.name.IndexOf("J_Sec_", StringComparison.Ordinal) >= 0) break;
+                    if (human.TryGetValue(p.GetInstanceID(), out var hb)) { owner[i] = VrmName(hb); break; }
                 }
             }
-            var m2r = MeshToRoot(body, a.transform);
-            var pts = new Dictionary<HumanBodyBones, List<Vector3>>();
+            // Bones the body isn't skinned to (rare): where they are now, relative to the mesh.
+            Matrix4x4? w2m = null;
+            foreach (var kv in human)
+            {
+                var name = VrmName(kv.Value);
+                if (frames.ContainsKey(name)) continue;
+                w2m ??= (Matrix4x4)UnityReflect.Get(body.transform, "worldToLocalMatrix");
+                frames[name] = ToAffine(w2m.Value * (Matrix4x4)UnityReflect.Get(a.GetBoneTransform(kv.Value), "localToWorldMatrix"));
+            }
+
+            var nv = new System.Numerics.Vector3[verts.Length];
+            var vOwner = new string[verts.Length];
             for (int v = 0; v < verts.Length; v++)
             {
+                nv[v] = new System.Numerics.Vector3(verts[v].x, verts[v].y, verts[v].z);
                 var w = weights[v];
                 int bi = w.boneIndex0; float bw = w.weight0;
                 if (w.weight1 > bw) { bi = w.boneIndex1; bw = w.weight1; }
                 if (w.weight2 > bw) { bi = w.boneIndex2; bw = w.weight2; }
                 if (w.weight3 > bw) { bi = w.boneIndex3; }
-                if (bi < 0 || bi >= owner.Length || owner[bi] < 0) continue;
-                var hb = (HumanBodyBones)owner[bi];
-                if (!pts.TryGetValue(hb, out var list)) pts[hb] = list = new List<Vector3>();
-                list.Add(m2r.MultiplyPoint3x4(verts[v]));
+                vOwner[v] = bi >= 0 && bi < owner.Length ? owner[bi] : null;
             }
-            var result = new List<Sphere>();
-            foreach (var (ba, bb, torso) in Segments(a))
-                if (pts.TryGetValue(ba, out var list) && BonePos.ContainsKey(ba) && BonePos.ContainsKey(bb))
-                    FitSegment(ba, BonePos[ba], BonePos[bb], torso, list, result);
-            Spheres = result;
-            _fitVersion++;
-            Info = $"{result.Count} fitted spheres on {result.Select(s => s.Bone).Distinct().Count()} bones (fitted in {sw.ElapsedMilliseconds} ms)";
-        }
-
-        private static float Pct(List<float> sorted, float p) => sorted[Math.Clamp((int)(p * (sorted.Count - 1)), 0, sorted.Count - 1)];
-
-        private void FitSegment(HumanBodyBones bone, Vector3 a, Vector3 b, bool torso, List<Vector3> pts, List<Sphere> outList)
-        {
-            var axis = b - a;
-            float L = axis.magnitude;
-            if (L < 1e-4f) return;
-            var d = axis / L;
-            var u = Vector3.ProjectOnPlane(Vector3.right, d);
-            if (u.sqrMagnitude < 0.1f) u = Vector3.ProjectOnPlane(Vector3.forward, d);
-            u.Normalize();
-            var v = Vector3.Cross(d, u);
-            float lo = torso ? -0.6f * L : 0f, hi = L;
-
-            var sel = new List<(float t, float x, float y)>(pts.Count);
-            foreach (var p in pts)
-            {
-                var q = p - a;
-                float t = Vector3.Dot(q, d);
-                if (t < lo || t > hi) continue;
-                sel.Add((t, Vector3.Dot(q, u), Vector3.Dot(q, v)));
-            }
-            if (sel.Count < 20) return;
-            var ts = sel.Select(s => s.t).OrderBy(x => x).ToList();
-            float tmin = Pct(ts, 0.02f), tmax = Pct(ts, 0.98f);
-            var radial = sel.Select(s => (float)Math.Sqrt(s.x * s.x + s.y * s.y)).OrderBy(x => x).ToList();
-            float r0 = Math.Max(Pct(radial, 0.5f), 0.01f);
-            int detail = Detail;
-            float spacing = r0 * new[] { 1.6f, 1.0f, 0.7f }[detail];
-            int cap = torso ? new[] { 2, 3, 5 }[detail] : new[] { 3, 5, 8 }[detail];
-            int n = Math.Clamp((int)Math.Ceiling((tmax - tmin) / Math.Max(spacing, 0.005f)), 1, cap);
-            float step = (tmax - tmin) / n;
-            float fit = Fit;
-            for (int k = 0; k < n; k++)
-            {
-                float tc = tmin + (k + 0.5f) * step;
-                float win = Math.Max(step * 0.75f, 0.01f);
-                var xs = new List<float>(); var ys = new List<float>();
-                foreach (var s in sel) if (Math.Abs(s.t - tc) <= win) { xs.Add(s.x); ys.Add(s.y); }
-                if (xs.Count < 20) continue;
-                xs.Sort(); ys.Sort();
-                float x5 = Pct(xs, 0.05f), x95 = Pct(xs, 0.95f), y5 = Pct(ys, 0.05f), y95 = Pct(ys, 0.95f);
-                float w = (x95 - x5) / 2, h = (y95 - y5) / 2;
-                var c = a + d * tc + u * ((x95 + x5) / 2) + v * ((y95 + y5) / 2);
-                float major = Math.Max(w, h), minor = Math.Min(w, h);
-                // A thin sliver at the end of the bone's range (only an edge of the body): skip it.
-                if (minor < 0.005f || minor < 0.35f * r0) continue;
-                if (torso && major > 1.3f * minor)
-                {
-                    // Wide cross-section (hips, waist, chest): several spheres side by side, each as thick as the body is deep.
-                    var e = w >= h ? u : v;
-                    int m = Math.Clamp((int)Math.Round(major / minor), 2, new[] { 2, 3, 4 }[detail]);
-                    for (int j = 0; j < m; j++)
-                    {
-                        float s = -(major - minor) + 2 * (major - minor) * j / (m - 1);
-                        outList.Add(new Sphere { Bone = bone, Center = c + e * s, Radius = minor * fit });
-                    }
-                }
-                else outList.Add(new Sphere { Bone = bone, Center = c, Radius = (w + h) / 2 * fit });
-            }
+            var res = BodyFit.Fit(nv, vOwner, frames, Detail, Fit, out var info);
+            foreach (var r in res)
+                if (ByVrmName.TryGetValue(r.Bone, out var hb))
+                    fit.Spheres.Add(new Sphere { Bone = hb, Local = new Vector3(r.Local.X, r.Local.Y, r.Local.Z), Radius = r.Radius });
+            fit.Version = ++_fitVersion;
+            Info = $"{info} (fitted in {sw.ElapsedMilliseconds} ms)";
+            return fit;
         }
 
         // ------------------------------------------------------------------ photo mode
@@ -328,8 +229,6 @@ namespace VRoidPlus
             _sphereType ??= ReflectionPath.FindType("VRM.VRMSpringBoneColliderGroup+SphereCollider") ?? _groupType?.GetNestedType("SphereCollider");
             if (_springType == null || _groupType == null || _sphereType == null) { Info = "VRoid's spring bone types not found"; return; }
 
-            var src = Avatar.Animator;
-            if (src == null) return;
             var photo = Avatar.AllHumanoids().Where(x => x != null && x.gameObject.name == "PhotoBoothModel").ToList();
             if (!AnyOn)
             {
@@ -338,17 +237,22 @@ namespace VRoidPlus
                 Info = "off";
                 return;
             }
-            var body = BodyOf(src);
-            if (body == null) { Info = "no Body mesh on the character"; return; }
-            var key = WantKey(src, body);
-            if (key != _fitKey)
+            foreach (var k in _fits.Keys.Where(k => !photo.Any(m => m.GetInstanceID() == k)).ToList()) _fits.Remove(k);
+            foreach (var m in photo)
             {
-                // Let the body sliders finish reshaping first; then fit once.
-                if (_fitDue == 0) _fitDue = Time.unscaledTime + 1.2f;
-                if (Time.unscaledTime >= _fitDue) { FitNow(src, body); _fitKey = key; _fitDue = 0; }
+                var body = BodyOf(m);
+                if (body == null) { Info = "no Body mesh on the photo mode model"; continue; }
+                var key = WantKey(m, body);
+                _fits.TryGetValue(m.GetInstanceID(), out var have);
+                if (have == null || have.Key != key)
+                {
+                    // Let the body sliders finish reshaping first; then fit once.
+                    if (_fitDue == 0) _fitDue = Time.unscaledTime + 1.2f;
+                    if (Time.unscaledTime < _fitDue) { if (have == null) continue; }
+                    else { have = FitNow(m, body); have.Key = key; _fits[m.GetInstanceID()] = have; _fitDue = 0; }
+                }
+                if (have.Spheres.Count > 0) Apply(m, false);
             }
-            if (Spheres.Count == 0) return;
-            foreach (var m in photo) Apply(m, false);
         }
 
         private void Apply(Animator model, bool restore)
@@ -359,7 +263,7 @@ namespace VRoidPlus
             Dictionary<HumanBodyBones, object> ours = restore ? new() : EnsureGroups(model);
             var fittedBones = new HashSet<int>();
             foreach (var hb in ours.Keys) { var t = model.GetBoneTransform(hb); if (t != null) fittedBones.Add(t.GetInstanceID()); }
-            var stamp = restore ? "restore" : $"{_fitVersion}|{string.Join(",", Cats.Select(c => IsOn(c.Id) ? 1 : 0))}";
+            var stamp = restore ? "restore" : $"{(_fits.TryGetValue(model.GetInstanceID(), out var fv) ? fv.Version : 0)}|{string.Join(",", Cats.Select(c => IsOn(c.Id) ? 1 : 0))}";
             int using_ = 0;
             foreach (var c in springs)
             {
@@ -368,7 +272,8 @@ namespace VRoidPlus
                 if (w == null) continue;
                 var cat = PhysicsTuning.CategoryOf(w);
                 var st = stamp + "|" + cat;
-                bool on = !restore && cat != "bust" && IsOn(cat);
+                // The bust and the plugin's jiggle bones never get body collisions (they'd be pushed around).
+                bool on = !restore && cat != "bust" && cat != "jiggle" && Cats.Any(x => x.Id == cat) && IsOn(cat);
                 if (on) using_++;
                 if (_applied.TryGetValue(id, out var was) && was == st) continue;
                 if (restore && !_origGroups.ContainsKey(id)) continue;
@@ -390,8 +295,8 @@ namespace VRoidPlus
                 catch (Exception e) { Info = "couldn't change a spring's collisions: " + (e.InnerException ?? e).Message; }
             }
             SpringsUsing = using_;
-            if (!restore && Spheres.Count > 0)
-                Info = $"{Spheres.Count} fitted spheres on {ours.Count} bones, used by {using_} of {springs.Count} springs in photo mode";
+            if (!restore && _fits.TryGetValue(model.GetInstanceID(), out var mf) && mf.Spheres.Count > 0)
+                Info = $"{mf.Spheres.Count} fitted spheres on {ours.Count} bones, used by {using_} of {springs.Count} springs in photo mode";
         }
 
         private object[] ReadGroups(object spring)
@@ -413,8 +318,8 @@ namespace VRoidPlus
         private Dictionary<HumanBodyBones, object> EnsureGroups(Animator model)
         {
             var res = new Dictionary<HumanBodyBones, object>();
-            Dictionary<int, Matrix4x4> rest = null;
-            foreach (var g in Spheres.GroupBy(s => s.Bone))
+            if (!_fits.TryGetValue(model.GetInstanceID(), out var mf)) return res;
+            foreach (var g in mf.Spheres.GroupBy(s => s.Bone))
             {
                 var bone = model.GetBoneTransform(g.Key);
                 if (bone == null) continue;
@@ -439,24 +344,20 @@ namespace VRoidPlus
                 if (!_ourGroups.TryGetValue(hid, out var comp) || comp == null || (comp is Component cc && cc == null))
                     _ourGroups[hid] = comp = UnityReflect.AddComponent(holder.gameObject, _groupType);
                 var cid = ((Component)comp).GetInstanceID();
-                if (!_groupFit.TryGetValue(cid, out var ver) || ver != _fitVersion)
+                if (!_groupFit.TryGetValue(cid, out var ver) || ver != mf.Version)
                 {
-                    rest ??= RestFrames(model);
-                    var frame = rest.TryGetValue(bone.GetInstanceID(), out var f) ? f
-                        : (Matrix4x4)UnityReflect.Get(model.transform, "worldToLocalMatrix") * (Matrix4x4)UnityReflect.Get(bone, "localToWorldMatrix");
-                    var inv = Inverse(frame);
                     var items = g.ToList();
                     var arr = Array.CreateInstance(_sphereType, items.Count);
                     for (int i = 0; i < items.Count; i++)
                     {
                         var sc = Activator.CreateInstance(_sphereType);
-                        UnityReflect.Set(sc, "Offset", inv.MultiplyPoint3x4(items[i].Center));
+                        UnityReflect.Set(sc, "Offset", items[i].Local);
                         UnityReflect.Set(sc, "Radius", items[i].Radius);
                         arr.SetValue(sc, i);
                     }
                     var p = comp.GetType().GetProperty("Colliders");
                     p!.SetValue(comp, p.PropertyType.IsAssignableFrom(arr.GetType()) ? arr : Activator.CreateInstance(p.PropertyType, new object[] { arr }));
-                    _groupFit[cid] = _fitVersion;
+                    _groupFit[cid] = mf.Version;
                 }
                 res[g.Key] = comp;
             }
@@ -467,21 +368,11 @@ namespace VRoidPlus
 
         private static string VrmName(HumanBodyBones b) { var n = b.ToString(); return char.ToLowerInvariant(n[0]) + n.Substring(1); }
 
-        /// <summary>What GlbColliders writes into an export: offsets from each bone in the model's axes.</summary>
+        /// <summary>What GlbColliders needs for an export (it fits the spheres to the exported body itself).</summary>
         public GlbColliders.Spec ExportSpec()
         {
-            var spec = new GlbColliders.Spec();
+            var spec = new GlbColliders.Spec { Fit = Fit, Detail = Detail };
             if (!AnyOn) return spec;
-            // VRM files have the model facing +Z (Unity axes). If this model faces the other way in its own
-            // space (right leg at -X), turn the offsets around so front stays front.
-            bool flip = BonePos.TryGetValue(LeftUpperLeg, out var l) && BonePos.TryGetValue(RightUpperLeg, out var r) && r.x < l.x;
-            foreach (var s in Spheres)
-            {
-                if (!BonePos.TryGetValue(s.Bone, out var bp)) continue;
-                var o = s.Center - bp;
-                if (flip) o = new Vector3(-o.x, o.y, -o.z);
-                spec.Spheres.Add((VrmName(s.Bone), o.x, o.y, o.z, s.Radius));
-            }
             foreach (var c in Cats.Where(c => IsOn(c.Id))) spec.CatBones[c.Id] = new HashSet<string>(c.Bones.Select(VrmName));
             return spec;
         }

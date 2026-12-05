@@ -145,7 +145,6 @@ namespace VRoidPlus
                 if (internalCopy) return;
                 // Shape first (the clothing chains change skin weights, the shape is made with VRoid's weights).
                 Safe.Run("Export reshape", () => Features.Body.ReshapeForExport(root));
-                Safe.Run("Export collisions", () => Features.Colliders.EnsureFitted());
                 string cloth = "";
                 Safe.Run("Export clothing physics", () => cloth = Features.Cloth.BuildForExport(root));
                 LastExport = $"{DateTime.Now:HH:mm:ss} '{root.name}': {Features.Body.ExportInfo}; {cloth}";
@@ -173,7 +172,7 @@ namespace VRoidPlus
                 if (DateTime.UtcNow > _armedUntil) return;
                 Safe.Run("Export written", Features.Cloth.ExportWritten);
                 var spec = Features.Colliders.ExportSpec();
-                if (ClothPhysics.ChainRoots.Count == 0 && spec.Spheres.Count == 0) return;
+                if (ClothPhysics.ChainRoots.Count == 0 && spec.CatBones.Count == 0 && Features.Jiggle.Roots.Count == 0) return;
                 var bytes = ToManaged(__result);
                 if (GlbSprings.ParseJson(bytes, out _) == null) return;   // not a glTF file
                 bool changed = false;
@@ -183,6 +182,14 @@ namespace VRoidPlus
                     Plugin.Logger.LogInfo($"Export file ({bytes.Length / 1024} KB): {info}");
                     LastExport += "; file: " + info;
                     if (withChains != null) { bytes = withChains; changed = true; }
+                }
+                if (Features.Jiggle.Roots.Count > 0)
+                {
+                    var j = Features.Jiggle;
+                    var withJiggle = GlbSprings.AddJiggle(bytes, j.Roots, j.Stiffness, j.Drag, Jiggle.HitRadius, out var jinfo);
+                    Plugin.Logger.LogInfo("Export file jiggle: " + jinfo);
+                    LastExport += "; jiggle: " + jinfo;
+                    if (withJiggle != null) { bytes = withJiggle; changed = true; }
                 }
                 // After the chains, so they get the fitted colliders too.
                 var withColliders = GlbColliders.Apply(bytes, spec, out var cinfo);

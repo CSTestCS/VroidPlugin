@@ -194,6 +194,7 @@ namespace VRoidPlus
         public static readonly PoseEditor Pose = new();
         public static readonly PhysicsTuning Physics = new();
         public static readonly ClothPhysics Cloth = new();
+        public static readonly Jiggle Jiggle = new();
         public static readonly BodyColliders Colliders = new();
         public static readonly SeamSquish Seams = new();
 

@@ -187,7 +187,7 @@ namespace VRoidPlus
         /// <summary>An export/upload starts from <paramref name="model"/>: chains on it until the file is written.</summary>
         public string BuildForExportStart(GameObject model)
         {
-            var r = BuildForExport(model);
+            var r = BuildForExport(model, true);
             _exportUntil = Time.unscaledTime + 180f;
             return r;
         }
@@ -222,6 +222,7 @@ namespace VRoidPlus
                 var modelSprings = springs.Where(c => c != null && c.transform.IsChildOf(animator.transform) && !_ownSprings.Contains(c.gameObject.GetInstanceID())).ToList();
                 if (modelSprings.Count == 0) continue;
 
+                Safe.Run("Jiggle", () => UpdateJiggle(animator, springType, modelSprings));
                 foreach (var smr in animator.GetComponentsInChildren<SkinnedMeshRenderer>(true))
                 {
                     if (smr == null || !IsClothingCandidate(smr)) continue;
@@ -268,9 +269,23 @@ namespace VRoidPlus
         /// Called by the export hook right before VRoid's VRM exporter reads <paramref name="root"/>: adds the
         /// chains to its clothing now if they aren't there yet (the per-frame update may not have run on it).
         /// </summary>
-        public string BuildForExport(GameObject root)
+        public string BuildForExport(GameObject root, bool withJiggle = false)
         {
-            if (root == null || Rules.Count == 0) return "no clothing physics rules";
+            if (root == null) return "no model";
+            string jig = "";
+            if (withJiggle && Features.Jiggle.AnyOn)
+            {
+                var an = root.GetComponent<Animator>() ?? root.GetComponentInChildren<Animator>(true);
+                var st = ReflectionPath.FindType("VRM.VRMSpringBone");
+                if (an != null)
+                {
+                    var sp = st == null ? new List<Component>() :
+                        Compat.FindComponentsByTypeName("VRM.VRMSpringBone, VRM").Where(c => c != null && c.transform.IsChildOf(an.transform) && !_ownSprings.Contains(c.gameObject.GetInstanceID())).ToList();
+                    Safe.Run("Jiggle (export)", () => UpdateJiggle(an, st, sp));
+                    jig = "; jiggle: " + Features.Jiggle.Status;
+                }
+            }
+            if (Rules.Count == 0) return "no clothing physics rules" + jig;
             var animator = root.GetComponent<Animator>() ?? root.GetComponentInChildren<Animator>(true);
             if (animator == null) return "no humanoid";
             var springType = ReflectionPath.FindType("VRM.VRMSpringBone");
@@ -287,7 +302,7 @@ namespace VRoidPlus
                 try { var b = Build(smr, rule, animator, springType, springs); if (b != null) { _built[id] = b; added++; } }
                 catch (Exception e) { Plugin.Logger.LogWarning($"Cloth physics on export {smr.gameObject.name}: {e.Message}"); }
             }
-            return $"clothing physics: {added} items given chains now, {had} already had them";
+            return $"clothing physics: {added} items given chains now, {had} already had them{jig}";
         }
 
         private Built Build(SkinnedMeshRenderer smr, ClothPhysicsRule rule, Animator animator, Type springType, List<Component> modelSprings)
@@ -359,7 +374,7 @@ namespace VRoidPlus
             if (l == null || r == null) { Status[name] = "no leg bones"; return null; }
             var right = Vector3.ProjectOnPlane(parent.InverseTransformDirection(r.position - l.position), up).normalized;
             // Unity's Cross(right, up) is the direction the body faces.
-            var fwd = Vector3.Cross(right, up).normalized;
+            var fwd = new Vector3(right.y * up.z - right.z * up.y, right.z * up.x - right.x * up.z, right.x * up.y - right.y * up.x).normalized;
 
             // Region in the parent's space.
             var q = new Vector3[verts.Length];
@@ -538,6 +553,252 @@ namespace VRoidPlus
             rootsProp.SetValue(spring, list);
             try { UnityReflect.Call(spring, "Setup", true); } catch { }
 
+            return built;
+        }
+
+        // ------------------------------------------------------------------ butt / thigh jiggle
+
+        private void UpdateJiggle(Animator animator, Type springType, List<Component> modelSprings)
+        {
+            var body = animator.GetComponentsInChildren<SkinnedMeshRenderer>(true).FirstOrDefault(x => x != null && x.gameObject.name == "Body" && x.sharedMesh != null);
+            if (body == null) return;
+            var id = body.GetInstanceID();
+            var sig = Features.Jiggle.Signature;
+            _built.TryGetValue(id, out var built);
+            if (built != null && built.Signature != sig) { Undo(built); _built.Remove(id); built = null; }
+            if (sig == null) { Features.Jiggle.Status = "off"; return; }
+            if (built != null) return;
+            if (CarriesChains(body))
+            {
+                _built[id] = new Built { Smr = body, Mesh = body.sharedMesh, Signature = sig };
+                Features.Jiggle.Status = "on (copied from another model)";
+                return;
+            }
+            try
+            {
+                built = BuildJiggle(body, animator, springType, modelSprings, sig);
+                _built[id] = built ?? new Built { Smr = body, Mesh = body.sharedMesh, Signature = sig };
+            }
+            catch (Exception e)
+            {
+                var msg = (e is System.Reflection.TargetInvocationException t ? t.InnerException ?? e : e).Message;
+                Features.Jiggle.Status = "couldn't add jiggle: " + msg;
+                Plugin.Logger.LogWarning("Jiggle: " + e);
+                _built[id] = new Built { Smr = body, Mesh = body.sharedMesh, Signature = sig };
+            }
+        }
+
+        private static float Smooth(float x) { x = Math.Clamp(x, 0f, 1f); return x * x * (3 - 2 * x); }
+
+        private Built BuildJiggle(SkinnedMeshRenderer smr, Animator animator, Type springType, List<Component> modelSprings, string sig)
+        {
+            var J = Features.Jiggle;
+            var mesh = smr.sharedMesh;
+            var bonesSrc = smr.bones;
+            var bones = new Transform[bonesSrc.Length];
+            for (int i = 0; i < bones.Length; i++) bones[i] = bonesSrc[i];
+            var verts = Copy.Vertices(mesh);
+            var weights = Copy.BoneWeights(mesh);
+            var bind = Copy.BindPoses(mesh);
+            if (weights.Length != verts.Length || bind.Length != bones.Length) { J.Status = "the body's skin data doesn't line up"; return null; }
+
+            int IndexOf(HumanBodyBones hb)
+            {
+                var t = animator.GetBoneTransform(hb);
+                if (t == null) return -1;
+                var tid = t.GetInstanceID();
+                for (int i = 0; i < bones.Length; i++) if (bones[i] != null && bones[i].GetInstanceID() == tid) return i;
+                return -1;
+            }
+            int iHips = IndexOf(HumanBodyBones.Hips), iSpine = IndexOf(HumanBodyBones.Spine);
+            int iL = IndexOf(HumanBodyBones.LeftUpperLeg), iR = IndexOf(HumanBodyBones.RightUpperLeg);
+            int iLk = IndexOf(HumanBodyBones.LeftLowerLeg), iRk = IndexOf(HumanBodyBones.RightLowerLeg);
+            if (iHips < 0 || iSpine < 0 || iL < 0 || iR < 0 || iLk < 0 || iRk < 0) { J.Status = "the body isn't skinned to the hips and legs"; return null; }
+            // Bone positions at rest, in mesh space.
+            var rest = new Dictionary<int, Matrix4x4>();
+            Vector3 P(int i) { if (!rest.TryGetValue(i, out var m)) rest[i] = m = BodyColliders.Inverse(bind[i]); return new Vector3(m.m03, m.m13, m.m23); }
+            var up = (P(iSpine) - P(iHips)).normalized;
+            var right = Vector3.ProjectOnPlane(P(iR) - P(iL), up).normalized;   // towards the character's right
+            var fwd = new Vector3(right.y * up.z - right.z * up.y, right.z * up.x - right.x * up.z, right.x * up.y - right.y * up.x).normalized;
+            if (up.sqrMagnitude < 0.5f || right.sqrMagnitude < 0.5f) { J.Status = "couldn't tell which way the body faces"; return null; }
+
+            // Each vertex's main humanoid bone (as a bone index of this mesh), physics bones excluded.
+            var human = new Dictionary<int, int>();
+            foreach (var hi in new[] { iHips, iL, iR }) human[bones[hi].GetInstanceID()] = hi;
+            var ownerIdx = new int[bones.Length];
+            for (int i = 0; i < bones.Length; i++)
+            {
+                ownerIdx[i] = -1;
+                for (var p = bones[i]; p != null; p = p.parent)
+                {
+                    if (p.name.IndexOf("J_Sec_", StringComparison.Ordinal) >= 0) break;
+                    if (human.TryGetValue(p.GetInstanceID(), out var hi)) { ownerIdx[i] = hi; break; }
+                    if (p == animator.transform) break;
+                }
+            }
+            int Owner(BoneWeight w)
+            {
+                int bi = w.boneIndex0; float bw = w.weight0;
+                if (w.weight1 > bw) { bi = w.boneIndex1; bw = w.weight1; }
+                if (w.weight2 > bw) { bi = w.boneIndex2; bw = w.weight2; }
+                if (w.weight3 > bw) { bi = w.boneIndex3; }
+                return bi >= 0 && bi < ownerIdx.Length ? ownerIdx[bi] : -1;
+            }
+            var owner = new int[verts.Length];
+            for (int v = 0; v < verts.Length; v++) owner[v] = Owner(weights[v]);
+
+            // The jiggle bones: (parent index, pivot in mesh space, tail direction in mesh space, per-vertex weight).
+            var specs = new List<(string name, int parent, Vector3 pivot, Vector3 tail, float[] w)>();
+            foreach (var (side, iLeg, iKnee) in new[] { ("L", iL, iLk), ("R", iR, iRk) })
+            {
+                var leg = P(iLeg);
+                var legDir = P(iKnee) - leg;
+                float thigh = legDir.magnitude;
+                if (thigh < 0.05f) continue;
+                legDir /= thigh;
+                float sideSign = side == "R" ? 1f : -1f;
+                if (J.Butt)
+                {
+                    // The buttock: behind the hip joints, on this side, from the waist to the top of the thigh.
+                    float hTop = Vector3.Dot(P(iHips) - leg, up) + 0.03f;
+                    var region = new List<int>();
+                    for (int v = 0; v < verts.Length; v++)
+                    {
+                        if (owner[v] != iHips && owner[v] != iLeg) continue;
+                        var d = verts[v] - leg;
+                        float h = Vector3.Dot(d, up);
+                        if (h > hTop || h < -0.45f * thigh) continue;
+                        if (Vector3.Dot(verts[v] - P(iHips), right) * sideSign < 0.01f) continue;
+                        if (Vector3.Dot(d, fwd) > -0.01f) continue;
+                        region.Add(v);
+                    }
+                    if (region.Count >= 20)
+                    {
+                        float maxDepth = region.Max(v => -Vector3.Dot(verts[v] - leg, fwd));
+                        var bulge = region.Where(v => -Vector3.Dot(verts[v] - leg, fwd) > 0.55f * maxDepth).ToList();
+                        var c = Vector3.zero; foreach (var v in bulge) c += verts[v]; c /= Math.Max(bulge.Count, 1);
+                        var dists = region.Select(v => (verts[v] - c).magnitude).OrderBy(x => x).ToList();
+                        float R = Math.Clamp(dists[(int)(0.6f * (dists.Count - 1))], 0.04f, 0.12f);
+                        var w = new float[verts.Length];
+                        foreach (var v in region) w[v] = J.ButtWeight * Smooth(1f - (verts[v] - c).magnitude / R);
+                        var pivot = c + fwd * Math.Min(maxDepth, R) * 0.6f;
+                        specs.Add(($"J_Sec_{side}_ButtJiggle", iHips, pivot, -fwd, w));
+                    }
+                }
+                if (J.Thighs)
+                {
+                    // The thigh: its middle, fading out towards the hip and the knee.
+                    var w = new float[verts.Length];
+                    int n = 0;
+                    for (int v = 0; v < verts.Length; v++)
+                    {
+                        if (owner[v] != iLeg) continue;
+                        float t = Vector3.Dot(verts[v] - leg, legDir) / thigh;
+                        float f = Smooth(1f - Math.Abs(t - 0.5f) / 0.38f);
+                        if (f <= 0) continue;
+                        w[v] = J.ThighWeight * f; n++;
+                    }
+                    if (n >= 20) specs.Add(($"J_Sec_{side}_ThighJiggle", iLeg, leg + legDir * thigh * 0.25f, legDir, w));
+                }
+            }
+            if (specs.Count == 0) { J.Status = "no butt/thigh area found on the body"; return null; }
+
+            // Create the bones: each a child of its body bone, turned like it (so its bind pose is the parent's,
+            // moved to the pivot), with an unweighted tip the spring swings.
+            var built = new Built { Smr = smr, Mesh = mesh, Signature = sig, OrigBones = bones, OrigBind = bind, OrigWeights = weights };
+            var taken = new HashSet<string>();
+            foreach (var t in animator.GetComponentsInChildren<Transform>(true)) if (t != null) taken.Add(t.name);
+            string Unique(string nm) { var c = nm; int k = 2; while (taken.Contains(c)) c = $"{nm}_{k++}"; taken.Add(c); return c; }
+            var newBones = new List<Transform>(bones);
+            var newBind = new List<Matrix4x4>(bind);
+            var newWeights = (BoneWeight[])weights.Clone();
+            var roots = new List<Transform>();
+            var extra = new List<(int bone, float[] w)>();
+            foreach (var sp in specs)
+            {
+                var parent = bones[sp.parent];
+                var pBind = bind[sp.parent];
+                var pos = pBind.MultiplyPoint3x4(sp.pivot);
+                var go = new GameObject();
+                go.name = Unique(sp.name + "1");
+                go.transform.SetParent(parent, false);
+                go.transform.localPosition = pos;
+                go.transform.localRotation = Quaternion.identity;
+                var tip = new GameObject();
+                tip.name = Unique(sp.name + "2");
+                tip.transform.SetParent(go.transform, false);
+                tip.transform.localPosition = (pBind.MultiplyPoint3x4(sp.pivot + sp.tail) - pos).normalized * 0.06f;
+                tip.transform.localRotation = Quaternion.identity;
+                _createdNames.Add(go.name); _createdNames.Add(tip.name);
+                built.Created.Add(go);
+                roots.Add(go.transform);
+                J.Roots.Add(go.name);
+                extra.Add((newBones.Count, sp.w));
+                newBones.Add(go.transform);
+                newBind.Add(UnityReflect.Translation(-pos) * pBind);
+            }
+
+            // Re-weight: each jiggle bone takes its share of the vertex; the strongest four influences stay.
+            int moved = 0;
+            var list = new List<(int i, float w)>(8);
+            for (int v = 0; v < verts.Length; v++)
+            {
+                float take = 0;
+                foreach (var e in extra) take += e.w[v];
+                if (take <= 1e-4f) continue;
+                if (take > 0.6f) take = 0.6f;
+                var bw = weights[v];
+                list.Clear();
+                float keep = 1f - take;
+                if (bw.weight0 > 0) list.Add((bw.boneIndex0, bw.weight0 * keep));
+                if (bw.weight1 > 0) list.Add((bw.boneIndex1, bw.weight1 * keep));
+                if (bw.weight2 > 0) list.Add((bw.boneIndex2, bw.weight2 * keep));
+                if (bw.weight3 > 0) list.Add((bw.boneIndex3, bw.weight3 * keep));
+                float sumE = 0; foreach (var e in extra) sumE += e.w[v];
+                foreach (var e in extra) if (e.w[v] > 0) list.Add((e.bone, take * e.w[v] / sumE));
+                list.Sort((a, b) => b.w.CompareTo(a.w));
+                while (list.Count > 4) list.RemoveAt(list.Count - 1);
+                while (list.Count < 4) list.Add((0, 0f));
+                float total = list[0].w + list[1].w + list[2].w + list[3].w;
+                if (total <= 0) continue;
+                newWeights[v] = UnityReflect.MakeBoneWeight(list[0].i, list[0].w / total, list[1].i, list[1].w / total, list[2].i, list[2].w / total, list[3].i, list[3].w / total);
+                moved++;
+            }
+            Compat.SetBones(smr, newBones.ToArray());
+            UnityReflect.SetArray(mesh, "bindposes", newBind.ToArray());
+            UnityReflect.SetArray(mesh, "boneWeights", newWeights);
+            Features.Body.InvalidateSkin(mesh.GetInstanceID());
+            J.Status = $"{specs.Count} jiggle bones, {moved} vertices";
+
+            // The spring: very stiff and damped, no gravity, and no collisions at all.
+            if (springType == null) return built;
+            var holder = new GameObject();
+            holder.name = "secondary_Jiggle";
+            _ownSprings.Add(holder.GetInstanceID());
+            holder.transform.SetParent(animator.transform, false);
+            built.Created.Add(holder);
+            var spring = UnityReflect.AddComponent(holder, springType);
+            var template = modelSprings?.FirstOrDefault();
+            if (template != null)
+            {
+                var tw = Compat.CastTo(template, springType);
+                foreach (var p in new[] { "m_center", "m_updateType" }) { try { UnityReflect.Set(spring, p, UnityReflect.Get(tw, p)); } catch { } }
+            }
+            try { UnityReflect.Set(spring, "m_stiffnessForce", J.Stiffness); } catch { }
+            try { UnityReflect.Set(spring, "m_dragForce", J.Drag); } catch { }
+            try { UnityReflect.Set(spring, "m_gravityPower", 0f); } catch { }
+            try { UnityReflect.Set(spring, "m_hitRadius", Jiggle.HitRadius); } catch { }
+            try
+            {
+                var cg = springType.GetProperty("ColliderGroups");
+                if (cg != null) cg.SetValue(spring, cg.PropertyType.IsArray ? Array.CreateInstance(cg.PropertyType.GetElementType()!, 0) : Activator.CreateInstance(cg.PropertyType, new object[] { 0L }));
+            }
+            catch { }
+            var rootsProp = springType.GetProperty("RootBones");
+            var rl = Activator.CreateInstance(rootsProp!.PropertyType);
+            foreach (var rt in roots) ListAccess.Add(rl, rt);
+            rootsProp.SetValue(spring, rl);
+            try { UnityReflect.Call(spring, "Setup", true); } catch { }
             return built;
         }
 
