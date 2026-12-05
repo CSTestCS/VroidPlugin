@@ -37,12 +37,15 @@ namespace VRoidPlus
         public void Reset() { foreach (var k in File.Values.Keys.Where(k => k.StartsWith("phys.jiggle.", StringComparison.Ordinal)).ToList()) File.Values.Remove(k); }
 
         /// <summary>What's wanted now (null = off); the bones are rebuilt when this changes.</summary>
-        public string Signature => AnyOn ? $"jiggle2|{(Butt ? 1 : 0)}|{(Thighs ? 1 : 0)}|{ButtAmount:F2}|{ThighAmount:F2}" : null;
+        public string Signature => AnyOn ? $"jiggle3|{(Butt ? 1 : 0)}|{(Thighs ? 1 : 0)}|{ButtAmount:F2}|{ThighAmount:F2}" : null;
 
         private static float T(float amount) => (amount - 0.5f) / 1.5f;   // 0 at 50%, 1 at 200%
 
         // Butt: a swinging spring (VRM 0.x terms), stiff and damped, no gravity. 50% is the old 200% (0.1.39).
-        public float ButtStiffness => 0.5f - 0.3f * T(ButtAmount);
+        // The bone reaches from a pivot far in front of the buttock (ButtReach) instead of 6 cm; a spring's pull
+        // back is in world distance, so it's scaled up by the length to feel the same as before.
+        public const float ButtReach = 0.2f;
+        public float ButtStiffness => (0.5f - 0.3f * T(ButtAmount)) * (ButtReach / 0.06f);
         public float ButtDrag => 0.45f - 0.15f * T(ButtAmount);
         /// <summary>Most skin a butt bone takes from the body's own bones.</summary>
         public float ButtWeight => 0.9f + 0.05f * T(ButtAmount);

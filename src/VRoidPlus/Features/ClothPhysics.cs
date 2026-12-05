@@ -661,6 +661,26 @@ namespace VRoidPlus
             }
         }
 
+        private static Vector3 Cross(Vector3 a, Vector3 b) => new(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
+
+        /// <summary>Each vertex's share of the surface as a vector (outward normal times a third of its triangles' area).</summary>
+        private static Vector3[] VertexAreas(Mesh mesh, int count)
+        {
+            var va = new Vector3[count];
+            int[] tris;
+            try { tris = UnityReflect.GetArray<int>(mesh, "triangles"); } catch { return va; }
+            if (tris == null) return va;
+            var verts = Copy.Vertices(mesh);
+            for (int t = 0; t + 2 < tris.Length; t += 3)
+            {
+                int a = tris[t], b = tris[t + 1], c = tris[t + 2];
+                if (a >= count || b >= count || c >= count) continue;
+                var n = Cross(verts[b] - verts[a], verts[c] - verts[a]) / 6f;
+                va[a] += n; va[b] += n; va[c] += n;
+            }
+            return va;
+        }
+
         private static float Smooth(float x) { x = Math.Clamp(x, 0f, 1f); return x * x * (3 - 2 * x); }
 
         private Built BuildJiggle(SkinnedMeshRenderer smr, Animator animator, Type springType, List<Component> modelSprings, string sig)
@@ -753,10 +773,42 @@ namespace VRoidPlus
                         var c = Vector3.zero; foreach (var v in bulge) c += verts[v]; c /= Math.Max(bulge.Count, 1);
                         var dists = region.Select(v => (verts[v] - c).magnitude).OrderBy(x => x).ToList();
                         float R = Math.Clamp(dists[(int)(0.6f * (dists.Count - 1))], 0.04f, 0.12f);
+                        // A wide, soft falloff (the upper butt moves too), faded out smoothly at the area's edges
+                        // (the hip joints' plane, the midline, the waist) so there's no crease where it stops.
+                        float fall = R * 1.6f;
+                        float midX = Vector3.Dot(P(iHips), right);
                         var w = new float[verts.Length];
-                        foreach (var v in region) w[v] = J.ButtWeight * Smooth(1f - (verts[v] - c).magnitude / R);
-                        var pivot = c + fwd * Math.Min(maxDepth, R) * 0.6f;
-                        specs.Add(($"J_Sec_{side}_ButtJiggle", iHips, pivot, -fwd, w, Vector3.zero));
+                        foreach (var v in region)
+                        {
+                            var d = verts[v] - leg;
+                            float edge = Smooth((-Vector3.Dot(d, fwd) - 0.01f) / 0.05f)
+                                       * Smooth(((Vector3.Dot(verts[v], right) - midX) * sideSign - 0.01f) / 0.03f)
+                                       * Smooth((hTop - Vector3.Dot(d, up)) / 0.05f)
+                                       * Smooth((Vector3.Dot(d, up) + 0.45f * thigh) / 0.05f);
+                            w[v] = J.ButtWeight * Smooth(1f - (verts[v] - c).magnitude / fall) * edge;
+                        }
+                        // Keep the volume: the bone (pivot far inside, tip near the buttock's centre) points along
+                        // the moving skin's average outward direction S, so every way the spring can swing slides
+                        // the skin along the surface instead of pushing it in or out; and the line it lies on is
+                        // placed so the slight turn doesn't push skin in or out either (zero net moment). Before,
+                        // a short bone pivoting inside the buttock sank the upper part in on every swing.
+                        float reach = Math.Max(maxDepth + 0.08f, Jiggle.ButtReach);
+                        var area = VertexAreas(mesh, verts.Length);
+                        Vector3 S = Vector3.zero, M = Vector3.zero;
+                        foreach (var v in region) { if (w[v] <= 0) continue; S += area[v] * w[v]; M += Cross(verts[v], area[v]) * w[v]; }
+                        Vector3 pivot, tail;
+                        var Sh = S.sqrMagnitude > 1e-12f ? S.normalized : Vector3.zero;
+                        if (Vector3.Dot(Sh, -fwd) > 0.5f)
+                        {
+                            var Mp = M - Sh * Vector3.Dot(M, Sh);
+                            var q = Cross(S, Mp) / Vector3.Dot(S, S);
+                            var onLine = q + Sh * Vector3.Dot(c - q, Sh);
+                            if ((onLine - c).magnitude > R) onLine = c;   // something odd: stay at the centre
+                            pivot = onLine - Sh * reach;
+                            tail = Sh * reach;
+                        }
+                        else { pivot = c + fwd * reach; tail = -fwd * reach; }
+                        specs.Add(($"J_Sec_{side}_ButtJiggle", iHips, pivot, tail, w, Vector3.zero));
                     }
                 }
                 if (J.Thighs)
@@ -814,7 +866,7 @@ namespace VRoidPlus
                     // Butt: swings; the spring moves this bone itself (tip unweighted).
                     rot = Quaternion.identity;
                     bone = Make(sp.name + "1", parent, pos, rot);
-                    Make(sp.name + "2", bone, Dir(sp.tail) * 0.06f, Quaternion.identity);
+                    Make(sp.name + "2", bone, Dir(sp.tail) * Math.Max(sp.tail.magnitude, 0.06f), Quaternion.identity);
                     roots.Add(bone);
                     J.Roots.Add(bone.name);
                 }

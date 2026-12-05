@@ -88,7 +88,7 @@ Makes hair, skirts and dresses, bust and other swaying parts flowier or springie
 
 **Butt & thigh jiggle** (Physics tab, off by default), each with its own *Amount* slider (50–200%):
 
-- **Butt:** a small physics bone in each buttock holding part of the skin, on a stiff, damped spring with no gravity and no collisions. *Butt amount* sets how much skin it holds and how stiff it is (50% is what 200% was in 0.1.39).
+- **Butt:** a physics bone in each buttock holding part of the skin, on a stiff, damped spring with no gravity and no collisions. The bone reaches from deep inside the pelvis to the buttock, aimed along the skin's average outward direction, so the skin slides along the surface as it moves and keeps its volume (no sinking in at the top). *Butt amount* sets how much skin it holds and how stiff it is (50% is what 200% was in 0.1.39).
 - **Thighs:** twist only. Each thigh gets a bone along its own axis that turns slightly around the thigh's length when the leg moves, at most 10° either way; it never bends or warps the leg. A hidden spring sticking out sideways drives it, and the bone copies only that spring's turn around the thigh. *Thigh amount* sets how loose the spring is and how much of its turn is copied.
 
 Clothing over the buttocks and thighs (skirts, shorts, tights, pants) moves with the jiggle so it doesn't clip: the closer it sits to the skin, the more it follows. Works in photo mode and is included in exported VRMs and VRoid Hub uploads; saved with the `.vroid` file. In exports, the thigh twist is a VRM 1.0 roll constraint (`VRMC_node_constraint`, limited by the constraint's weight rather than a hard 10° cap); VRM 0.x has no constraints, so VRM 0.x files get butt jiggle only.
