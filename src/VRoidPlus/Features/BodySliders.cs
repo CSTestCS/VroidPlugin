@@ -1214,6 +1214,7 @@ namespace VRoidPlus
         public List<AnchorRule> HairAnchors = new();
         public List<AnchorRule> AccessoryAnchors = new();
         public List<ClothPhysicsRule> ClothPhysics = new();
+        public List<MaterialRule> Materials = new();
         private string _savedJson = "";
         public string Path { get; private set; }
         private object _engine;
@@ -1231,12 +1232,13 @@ namespace VRoidPlus
             public List<AnchorRule> HairAnchors = new();
             public List<AnchorRule> AccessoryAnchors = new();
             public List<ClothPhysicsRule> ClothPhysics = new();
+            public List<MaterialRule> Materials = new();
         }
 
         private string Snapshot() => System.Text.Json.JsonSerializer.Serialize(new FileData
         {
             Values = new SortedDictionary<string, float>(Values).ToDictionary(k => k.Key, k => k.Value),
-            HairAnchors = HairAnchors, AccessoryAnchors = AccessoryAnchors, ClothPhysics = ClothPhysics,
+            HairAnchors = HairAnchors, AccessoryAnchors = AccessoryAnchors, ClothPhysics = ClothPhysics, Materials = Materials,
         }, Json.Options);
 
         public bool HasUnsavedChanges => Snapshot() != _savedJson;
@@ -1306,6 +1308,7 @@ namespace VRoidPlus
                 HairAnchors = new List<AnchorRule>();
                 AccessoryAnchors = new List<AnchorRule>();
                 ClothPhysics = new List<ClothPhysicsRule>();
+                Materials = new List<MaterialRule>();
                 if (hasStored)
                 {
                     var data = Json.Read<FileData>(StorePath(path));
@@ -1313,6 +1316,7 @@ namespace VRoidPlus
                     HairAnchors = data.HairAnchors ?? new List<AnchorRule>();
                     AccessoryAnchors = data.AccessoryAnchors ?? new List<AnchorRule>();
                     ClothPhysics = data.ClothPhysics ?? new List<ClothPhysicsRule>();
+                    Materials = data.Materials ?? new List<MaterialRule>();
                 }
                 _savedJson = Snapshot();
                 Plugin.Logger.LogInfo($"ModelFile: loaded settings for {System.IO.Path.GetFileName(path)} ({(hasStored ? "saved settings found" : "none saved yet")})");
@@ -1359,11 +1363,11 @@ namespace VRoidPlus
             if (Path == null) return;
             var file = StorePath(Path);
             var snap = Snapshot();
-            if (Values.Count == 0 && HairAnchors.Count == 0 && AccessoryAnchors.Count == 0 && ClothPhysics.Count == 0 && !System.IO.File.Exists(file)) { _savedJson = snap; return; }
+            if (Values.Count == 0 && HairAnchors.Count == 0 && AccessoryAnchors.Count == 0 && ClothPhysics.Count == 0 && Materials.Count == 0 && !System.IO.File.Exists(file)) { _savedJson = snap; return; }
             Json.Write(file, new FileData
             {
                 Path = Path, SavedAt = DateTime.Now.ToString("s"), Values = new Dictionary<string, float>(Values),
-                HairAnchors = HairAnchors, AccessoryAnchors = AccessoryAnchors, ClothPhysics = ClothPhysics,
+                HairAnchors = HairAnchors, AccessoryAnchors = AccessoryAnchors, ClothPhysics = ClothPhysics, Materials = Materials,
             });
             _savedJson = snap;
             Plugin.Logger.LogInfo($"VRoid Plus settings saved with {System.IO.Path.GetFileName(Path)}");

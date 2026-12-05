@@ -18,7 +18,7 @@ namespace VRoidPlus
         private Vector2 _dragOffset;
         private int _tab;
         private float _scroll, _contentHeight;
-        private readonly string[] _tabs = { "Face Sets", "Hair Merge", "Hair Anchors", "Body", "Accessories", "Pose", "Physics", "Setup" };
+        private readonly string[] _tabs = { "Face Sets", "Hair Merge", "Hair Anchors", "Body", "Accessories", "Pose", "Physics", "Materials", "Setup" };
 
         private const float TitleH = 24f, TabRowH = 24f, Pad = 8f;
 
@@ -67,7 +67,7 @@ namespace VRoidPlus
             }
 
             // Scrollable content.
-            float top = tabY + 2 * (TabRowH + 3) + 6;
+            float top = tabY + ((_tabs.Length + 3) / 4) * (TabRowH + 3) + 6;
             var view = new Rect(_rect.x + Pad, top, _rect.width - 2 * Pad - 14, _rect.yMax - top - Pad);
             if (mouseOver && e.type == EventType.ScrollWheel) { _scroll += e.delta.y * 24f; e.Use(); }
             _scroll = Mathf.Clamp(_scroll, 0, Mathf.Max(0, _contentHeight - view.height));
@@ -86,7 +86,8 @@ namespace VRoidPlus
                     case 4: DrawAnchors(Features.AccessoryAnchors, "accessory"); break;
                     case 5: DrawPose(); break;
                     case 6: DrawPhysics(); break;
-                    case 7: DrawSetup(); break;
+                    case 7: DrawMaterials(); break;
+                    case 8: DrawSetup(); break;
                 }
             }
             _contentHeight = Ui.End() + 10;
@@ -339,13 +340,125 @@ namespace VRoidPlus
             if (t != j.Thighs) j.SetThighs(t);
             if (!j.AnyOn) return;
             Ui.BeginRow(110);
-            Ui.Label("Amount (still subtle at the top)", Ui.Wrap, 170);
+            Ui.Label("Amount", Ui.Wrap, 170);
             var a = Ui.Slider(j.Amount, 0.5f, 2f);
             Ui.Label($"{a * 100:F0}%", Ui.Wrap, 48);
             if (Ui.Button("Reset", 52)) a = 1f;
             Ui.EndRow();
             a = Mathf.Round(a * 20f) / 20f;
             if (!Mathf.Approximately(a, j.Amount)) { j.SetAmount(a); Features.Cloth.Changed(); }
+        }
+
+        // ------------------------------------------------------------------ Materials tab
+
+        private string _matSel;
+        private float _matListTime;
+        private List<(string key, string label)> _matList = new();
+        private string _matStatus;
+
+        private void DrawMaterials()
+        {
+            var me = Features.Materials;
+            Text("Change a material: make it see-through, glow, shine like metal or get a rim light. Masks (PNG images laid out like the material's texture) limit an effect to part of it: white = full effect, black = none.");
+            Hint("Shown in photo mode and written into exports and VRoid Hub uploads (the editor view uses VRoid's own shaders and doesn't change). Masked see-through only shows in exports. If you export with VRoid's material reduction (atlas) on, the materials get merged and these changes can't find them. Saved with the .vroid file.");
+            Hint("Status: " + me.Info);
+            var model = ClothPhysics.PickModel(out _);
+            if (model == null) { Hint("No model is loaded."); return; }
+            if (Time.unscaledTime > _matListTime) { _matListTime = Time.unscaledTime + 1f; _matList = MaterialEdits.List(model); }
+            if (_matSel != null)
+            {
+                DrawMaterial(me, _matSel);
+                return;
+            }
+            Header("Materials");
+            foreach (var (key, label) in _matList)
+            {
+                var r = me.RuleFor(key);
+                var mark = r == null || (r.IsEmpty && r.OpacityMask == null && r.GlowMask == null && r.ShineMask == null) ? "" : "  (changed)";
+                if (Ui.Button(label + mark)) { _matSel = key; _scroll = 0; _matStatus = null; }
+            }
+        }
+
+        private void DrawMaterial(MaterialEdits me, string key)
+        {
+            Ui.BeginRow(130);
+            Ui.Label(key.Substring(4), Ui.Bold);
+            if (Ui.Button("< Back to list", 126)) { me.Tidy(); _matSel = null; _scroll = 0; return; }
+            Ui.EndRow();
+            var r = me.RuleFor(key) ?? new MaterialRule { Key = key };
+            bool changed = false;
+            float Slider(string label, float v, float min, float max, float reset)
+            {
+                Ui.BeginRow(110);
+                Ui.Label(label, Ui.Wrap, 150);
+                var nv = Ui.Slider(v, min, max);
+                Ui.Label($"{nv * 100:F0}%", Ui.Wrap, 48);
+                if (Ui.Button("Reset", 52)) nv = reset;
+                Ui.EndRow();
+                nv = Mathf.Round(nv * 100f) / 100f;
+                if (!Mathf.Approximately(nv, v)) changed = true;
+                return nv;
+            }
+            void ColorRow(float[] c)
+            {
+                var names = new[] { "Red", "Green", "Blue" };
+                for (int i = 0; i < 3; i++)
+                {
+                    Ui.BeginRow(60);
+                    Ui.Label("   " + names[i], Ui.Wrap, 150);
+                    var nv = Mathf.Round(Ui.Slider(c[i], 0f, 1f) * 100f) / 100f;
+                    Ui.Label($"{nv * 100:F0}%", Ui.Wrap, 48);
+                    Ui.EndRow();
+                    if (!Mathf.Approximately(nv, c[i])) { c[i] = nv; changed = true; }
+                }
+            }
+            string MaskRow(string label, string current)
+            {
+                Ui.BeginRow(190);
+                Ui.Label(label + ": " + (current == null ? "none (whole material)" : System.IO.Path.GetFileName(current)), Ui.Wrap);
+                if (Ui.Button("Load mask...", 100))
+                {
+                    var path = FileDialog.Open("Load mask image", "PNG images (*.png)|*.png|All files|*.*");
+                    if (!string.IsNullOrEmpty(path))
+                    {
+                        var stored = MaterialEdits.ImportMask(path, out var err);
+                        if (stored != null) { current = stored; changed = true; _matStatus = "Mask loaded."; }
+                        else _matStatus = "Couldn't use that image: " + err;
+                    }
+                }
+                if (current != null && Ui.Button("Clear", 80)) { current = null; changed = true; }
+                Ui.EndRow();
+                return current;
+            }
+
+            Header("See-through");
+            r.Opacity = Slider("Opacity", r.Opacity, 0f, 1f, 1f);
+            r.OpacityMask = MaskRow("Mask", r.OpacityMask);
+
+            Header("Glow");
+            Hint("The material glows in its own colours, tinted by the colour below.");
+            r.Glow = Slider("Strength", r.Glow, 0f, 1f, 0f);
+            if (r.Glow > 0) ColorRow(r.GlowColor);
+            r.GlowMask = MaskRow("Mask", r.GlowMask);
+
+            Header("Metallic shine");
+            Hint("Adds a reflective, metal-like sheen on top of the material. Its mask also limits the rim light (one mask for both in the VRM format).");
+            r.Shine = Slider("Strength", r.Shine, 0f, 1f, 0f);
+            if (r.Shine > 0) ColorRow(r.ShineColor);
+            r.ShineMask = MaskRow("Mask", r.ShineMask);
+
+            Header("Rim light");
+            r.Rim = Slider("Strength", r.Rim, 0f, 1f, 0f);
+            if (r.Rim > 0) ColorRow(r.RimColor);
+
+            Ui.Space(6);
+            if (Ui.Button("Reset this material", 200)) { me.Reset(key); me.Changed(); return; }
+            Status(_matStatus);
+            if (changed)
+            {
+                if (me.RuleFor(key) == null) me.Rules.Add(r);
+                me.Changed();
+            }
         }
 
         private float _clothListTime;

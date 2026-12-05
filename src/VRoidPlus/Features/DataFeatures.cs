@@ -195,6 +195,7 @@ namespace VRoidPlus
         public static readonly PhysicsTuning Physics = new();
         public static readonly ClothPhysics Cloth = new();
         public static readonly Jiggle Jiggle = new();
+        public static readonly MaterialEdits Materials = new();
         public static readonly BodyColliders Colliders = new();
         public static readonly SeamSquish Seams = new();
 
@@ -209,6 +210,7 @@ namespace VRoidPlus
             Safe.Run("Cloth", Cloth.Update);
             Safe.Run("Physics", Physics.Update);
             Safe.Run("Colliders", Colliders.Update);
+            Safe.Run("Materials", Materials.Update);
         }
 
         private static string _lastRevision = "";

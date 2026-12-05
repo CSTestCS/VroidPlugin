@@ -86,6 +86,25 @@ namespace VRoidPlus
             public Matrix4x4[] OrigBind;
             public BoneWeight[] OrigWeights;
             public readonly List<GameObject> Created = new();
+            /// <summary>Other meshes this build changed too (clothing over the jiggle areas).</summary>
+            public readonly List<Built> Also = new();
+        }
+
+        /// <summary>Butt/thigh jiggle per body mesh (kept apart: it goes on top of the clothing chains, so it's
+        /// always taken off first).</summary>
+        private readonly Dictionary<int, Built> _jiggles = new();
+        private static readonly HashSet<string> _jiggleNames = new();
+
+        private void DropJiggles(Transform model = null)
+        {
+            foreach (var kv in _jiggles.ToList())
+            {
+                var b = kv.Value;
+                if (model != null && b.Smr != null && !b.Smr.transform.IsChildOf(model)) continue;
+                foreach (var go in b.Created) if (go != null) { try { go.SetActive(false); go.transform.SetParent(null, false); } catch { } }
+                Undo(b);
+                _jiggles.Remove(kv.Key);
+            }
         }
 
         private readonly Dictionary<int, Built> _built = new();
@@ -159,6 +178,7 @@ namespace VRoidPlus
         public void Release(string why)
         {
             int n = 0;
+            DropJiggles();
             foreach (var b in _built.Values)
             {
                 if (b.OrigBones == null && b.Created.Count == 0) continue;
@@ -210,6 +230,7 @@ namespace VRoidPlus
 
             // Forget meshes that are gone (photo mode closed).
             foreach (var k in _built.Where(kv => kv.Value.Smr == null || kv.Value.Mesh == null).Select(kv => kv.Key).ToList()) _built.Remove(k);
+            foreach (var k in _jiggles.Where(kv => kv.Value.Smr == null || kv.Value.Mesh == null).Select(kv => kv.Key).ToList()) _jiggles.Remove(k);
 
             var springType = ReflectionPath.FindType("VRM.VRMSpringBone");
             if (springType == null) return;
@@ -222,7 +243,6 @@ namespace VRoidPlus
                 var modelSprings = springs.Where(c => c != null && c.transform.IsChildOf(animator.transform) && !_ownSprings.Contains(c.gameObject.GetInstanceID())).ToList();
                 if (modelSprings.Count == 0) continue;
 
-                Safe.Run("Jiggle", () => UpdateJiggle(animator, springType, modelSprings));
                 foreach (var smr in animator.GetComponentsInChildren<SkinnedMeshRenderer>(true))
                 {
                     if (smr == null || !IsClothingCandidate(smr)) continue;
@@ -230,8 +250,9 @@ namespace VRoidPlus
                     var key = KeyOf(smr);
                     var rule = RuleFor(smr);
                     _built.TryGetValue(id, out var built);
-                    if (built != null && (rule == null || built.Signature != rule.Signature)) { Undo(built); _built.Remove(id); built = null; }
+                    if (built != null && (rule == null || built.Signature != rule.Signature)) { DropJiggles(animator.transform); Undo(built); _built.Remove(id); built = null; }
                     if (rule == null || built != null) continue;
+                    DropJiggles(animator.transform);   // the jiggle goes back on after the chains (it re-weights the clothing too)
                     // A copy of a model that already has the chains (VRoid clones its export model): it carries
                     // them already, adding them again would double them.
                     if (CarriesChains(smr))
@@ -253,6 +274,7 @@ namespace VRoidPlus
                         _built[id] = new Built { Smr = smr, Mesh = smr.sharedMesh, Signature = rule.Signature };   // don't retry every half second
                     }
                 }
+                Safe.Run("Jiggle", () => UpdateJiggle(animator, springType, modelSprings));
             }
         }
 
@@ -272,20 +294,6 @@ namespace VRoidPlus
         public string BuildForExport(GameObject root, bool withJiggle = false)
         {
             if (root == null) return "no model";
-            string jig = "";
-            if (withJiggle && Features.Jiggle.AnyOn)
-            {
-                var an = root.GetComponent<Animator>() ?? root.GetComponentInChildren<Animator>(true);
-                var st = ReflectionPath.FindType("VRM.VRMSpringBone");
-                if (an != null)
-                {
-                    var sp = st == null ? new List<Component>() :
-                        Compat.FindComponentsByTypeName("VRM.VRMSpringBone, VRM").Where(c => c != null && c.transform.IsChildOf(an.transform) && !_ownSprings.Contains(c.gameObject.GetInstanceID())).ToList();
-                    Safe.Run("Jiggle (export)", () => UpdateJiggle(an, st, sp));
-                    jig = "; jiggle: " + Features.Jiggle.Status;
-                }
-            }
-            if (Rules.Count == 0) return "no clothing physics rules" + jig;
             var animator = root.GetComponent<Animator>() ?? root.GetComponentInChildren<Animator>(true);
             if (animator == null) return "no humanoid";
             var springType = ReflectionPath.FindType("VRM.VRMSpringBone");
@@ -299,10 +307,17 @@ namespace VRoidPlus
                 if (rule == null) continue;
                 var id = smr.GetInstanceID();
                 if (_built.ContainsKey(id) || CarriesChains(smr)) { had++; continue; }
+                DropJiggles(animator.transform);
                 try { var b = Build(smr, rule, animator, springType, springs); if (b != null) { _built[id] = b; added++; } }
                 catch (Exception e) { Plugin.Logger.LogWarning($"Cloth physics on export {smr.gameObject.name}: {e.Message}"); }
             }
-            return $"clothing physics: {added} items given chains now, {had} already had them{jig}";
+            string jig = "";
+            if (withJiggle && Features.Jiggle.AnyOn)
+            {
+                Safe.Run("Jiggle (export)", () => UpdateJiggle(animator, springType, springs));
+                jig = "; jiggle: " + Features.Jiggle.Status;
+            }
+            return (Rules.Count == 0 ? "no clothing physics rules" : $"clothing physics: {added} items given chains now, {had} already had them") + jig;
         }
 
         private Built Build(SkinnedMeshRenderer smr, ClothPhysicsRule rule, Animator animator, Type springType, List<Component> modelSprings)
@@ -564,27 +579,27 @@ namespace VRoidPlus
             if (body == null) return;
             var id = body.GetInstanceID();
             var sig = Features.Jiggle.Signature;
-            _built.TryGetValue(id, out var built);
-            if (built != null && built.Signature != sig) { Undo(built); _built.Remove(id); built = null; }
+            _jiggles.TryGetValue(id, out var built);
+            if (built != null && built.Signature != sig) { Undo(built); _jiggles.Remove(id); built = null; }
             if (sig == null) { Features.Jiggle.Status = "off"; return; }
             if (built != null) return;
-            if (CarriesChains(body))
+            if (_jiggleNames.Count > 0 && body.bones.Any(b => b != null && _jiggleNames.Contains(b.name)))
             {
-                _built[id] = new Built { Smr = body, Mesh = body.sharedMesh, Signature = sig };
+                _jiggles[id] = new Built { Smr = body, Mesh = body.sharedMesh, Signature = sig };
                 Features.Jiggle.Status = "on (copied from another model)";
                 return;
             }
             try
             {
                 built = BuildJiggle(body, animator, springType, modelSprings, sig);
-                _built[id] = built ?? new Built { Smr = body, Mesh = body.sharedMesh, Signature = sig };
+                _jiggles[id] = built ?? new Built { Smr = body, Mesh = body.sharedMesh, Signature = sig };
             }
             catch (Exception e)
             {
                 var msg = (e is System.Reflection.TargetInvocationException t ? t.InnerException ?? e : e).Message;
                 Features.Jiggle.Status = "couldn't add jiggle: " + msg;
                 Plugin.Logger.LogWarning("Jiggle: " + e);
-                _built[id] = new Built { Smr = body, Mesh = body.sharedMesh, Signature = sig };
+                _jiggles[id] = new Built { Smr = body, Mesh = body.sharedMesh, Signature = sig };
             }
         }
 
@@ -729,7 +744,7 @@ namespace VRoidPlus
                 tip.transform.SetParent(go.transform, false);
                 tip.transform.localPosition = (pBind.MultiplyPoint3x4(sp.pivot + sp.tail) - pos).normalized * 0.06f;
                 tip.transform.localRotation = Quaternion.identity;
-                _createdNames.Add(go.name); _createdNames.Add(tip.name);
+                _jiggleNames.Add(go.name); _jiggleNames.Add(tip.name);
                 built.Created.Add(go);
                 roots.Add(go.transform);
                 J.Roots.Add(go.name);
@@ -746,7 +761,7 @@ namespace VRoidPlus
                 float take = 0;
                 foreach (var e in extra) take += e.w[v];
                 if (take <= 1e-4f) continue;
-                if (take > 0.6f) take = 0.6f;
+                if (take > 0.95f) take = 0.95f;
                 var bw = weights[v];
                 list.Clear();
                 float keep = 1f - take;
@@ -768,7 +783,10 @@ namespace VRoidPlus
             UnityReflect.SetArray(mesh, "bindposes", newBind.ToArray());
             UnityReflect.SetArray(mesh, "boneWeights", newWeights);
             Features.Body.InvalidateSkin(mesh.GetInstanceID());
-            J.Status = $"{specs.Count} jiggle bones, {moved} vertices";
+            int clothes = 0;
+            try { clothes = JiggleClothing(animator, smr, verts, bind, bones, iHips, specs.Select(x => (x.parent, x.pivot, x.w)).ToList(), newBones.Skip(bones.Length).ToList(), built); }
+            catch (Exception e) { Plugin.Logger.LogWarning("Jiggle on clothing: " + e.Message); }
+            J.Status = $"{specs.Count} jiggle bones, {moved} body vertices, {clothes} clothing item{(clothes == 1 ? "" : "s")} following";
 
             // The spring: very stiff and damped, no gravity, and no collisions at all.
             if (springType == null) return built;
@@ -800,6 +818,118 @@ namespace VRoidPlus
             rootsProp.SetValue(spring, rl);
             try { UnityReflect.Call(spring, "Setup", true); } catch { }
             return built;
+        }
+
+        /// <summary>
+        /// Clothing over the jiggle areas (bottoms, skirts, tights...) moves with them: each clothing vertex gets
+        /// the jiggle share of the nearest body vertex, fading out when the cloth is further than a few cm from
+        /// the skin. Returns how many items changed.
+        /// </summary>
+        private int JiggleClothing(Animator animator, SkinnedMeshRenderer body, Vector3[] bodyVerts, Matrix4x4[] bodyBind, Transform[] bodyBones, int iHips,
+                                   List<(int parent, Vector3 pivot, float[] w)> specs, List<Transform> jiggleBones, Built built)
+        {
+            // Body vertices in the hips' bind space (shared by every mesh of the model), only those near the areas.
+            var hipsBind = bodyBind[iHips];
+            var near = new List<int>();
+            for (int v = 0; v < bodyVerts.Length; v++) foreach (var sp in specs) if (sp.w[v] > 0) { near.Add(v); break; }
+            if (near.Count == 0) return 0;
+            const float cell = 0.03f, full = 0.02f, none = 0.06f;
+            var grid = new Dictionary<(int, int, int), List<int>>();
+            var hp = new Vector3[bodyVerts.Length];
+            (int, int, int) Key(Vector3 p) => ((int)Math.Floor(p.x / cell), (int)Math.Floor(p.y / cell), (int)Math.Floor(p.z / cell));
+            // All body vertices go in the grid (so cloth far from the areas finds a body vertex with no jiggle).
+            for (int v = 0; v < bodyVerts.Length; v++)
+            {
+                hp[v] = hipsBind.MultiplyPoint3x4(bodyVerts[v]);
+                var k = Key(hp[v]);
+                if (!grid.TryGetValue(k, out var l)) grid[k] = l = new List<int>();
+                l.Add(v);
+            }
+            var lo = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue); var hi = -lo;
+            foreach (var v in near) { lo = Vector3.Min(lo, hp[v]); hi = Vector3.Max(hi, hp[v]); }
+            lo -= Vector3.one * none; hi += Vector3.one * none;
+
+            int items = 0;
+            var hipsT = bodyBones[iHips];
+            foreach (var smr in animator.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+            {
+                if (smr == null || smr == body || !IsClothingCandidate(smr) || smr.sharedMesh == null) continue;
+                var mesh = smr.sharedMesh;
+                var bonesSrc = smr.bones;
+                var bones = new Transform[bonesSrc.Length];
+                for (int i = 0; i < bones.Length; i++) bones[i] = bonesSrc[i];
+                int Find(Transform t) { if (t == null) return -1; var id = t.GetInstanceID(); for (int i = 0; i < bones.Length; i++) if (bones[i] != null && bones[i].GetInstanceID() == id) return i; return -1; }
+                int ch = Find(hipsT);
+                if (ch < 0) continue;
+                var parents = specs.Select(sp => Find(bodyBones[sp.parent])).ToArray();
+                if (parents.Any(x => x < 0)) continue;
+                Vector3[] verts; BoneWeight[] weights; Matrix4x4[] bind;
+                try { verts = Copy.Vertices(mesh); weights = Copy.BoneWeights(mesh); bind = Copy.BindPoses(mesh); } catch { continue; }
+                if (weights.Length != verts.Length || bind.Length != bones.Length) continue;
+                var cHips = bind[ch];
+                var share = new float[verts.Length, specs.Count];
+                int moved = 0;
+                for (int v = 0; v < verts.Length; v++)
+                {
+                    var p = cHips.MultiplyPoint3x4(verts[v]);
+                    if (p.x < lo.x || p.y < lo.y || p.z < lo.z || p.x > hi.x || p.y > hi.y || p.z > hi.z) continue;
+                    var (kx, ky, kz) = Key(p);
+                    int best = -1; float bd = float.MaxValue;
+                    for (int x = kx - 2; x <= kx + 2; x++) for (int y = ky - 2; y <= ky + 2; y++) for (int z = kz - 2; z <= kz + 2; z++)
+                        if (grid.TryGetValue((x, y, z), out var l)) foreach (var b in l) { var d = (hp[b] - p).sqrMagnitude; if (d < bd) { bd = d; best = b; } }
+                    if (best < 0) continue;
+                    float dist = (float)Math.Sqrt(bd);
+                    float f = dist <= full ? 1f : Smooth(1f - (dist - full) / (none - full));
+                    if (f <= 0) continue;
+                    bool any = false;
+                    for (int e = 0; e < specs.Count; e++) { share[v, e] = specs[e].w[best] * f; if (share[v, e] > 1e-4f) any = true; }
+                    if (any) moved++;
+                }
+                if (moved == 0) continue;
+
+                // Same jiggle bones, bound to this mesh like its own parent bones.
+                var newBones = new List<Transform>(bones);
+                var newBind = new List<Matrix4x4>(bind);
+                var idx = new int[specs.Count];
+                for (int e = 0; e < specs.Count; e++)
+                {
+                    var pb = bind[parents[e]];
+                    var pos = bodyBind[specs[e].parent].MultiplyPoint3x4(specs[e].pivot);   // pivot in the parent bone's space
+                    idx[e] = newBones.Count;
+                    newBones.Add(jiggleBones[e]);
+                    newBind.Add(UnityReflect.Translation(-pos) * pb);
+                }
+                var newWeights = (BoneWeight[])weights.Clone();
+                var list = new List<(int i, float w)>(8);
+                for (int v = 0; v < verts.Length; v++)
+                {
+                    float take = 0;
+                    for (int e = 0; e < specs.Count; e++) take += share[v, e];
+                    if (take <= 1e-4f) continue;
+                    float scale = take > 0.95f ? 0.95f / take : 1f;
+                    var bw = weights[v];
+                    float keep = 1f - take * scale;
+                    list.Clear();
+                    if (bw.weight0 > 0) list.Add((bw.boneIndex0, bw.weight0 * keep));
+                    if (bw.weight1 > 0) list.Add((bw.boneIndex1, bw.weight1 * keep));
+                    if (bw.weight2 > 0) list.Add((bw.boneIndex2, bw.weight2 * keep));
+                    if (bw.weight3 > 0) list.Add((bw.boneIndex3, bw.weight3 * keep));
+                    for (int e = 0; e < specs.Count; e++) if (share[v, e] > 0) list.Add((idx[e], share[v, e] * scale));
+                    list.Sort((a, b) => b.w.CompareTo(a.w));
+                    while (list.Count > 4) list.RemoveAt(list.Count - 1);
+                    while (list.Count < 4) list.Add((0, 0f));
+                    float total = list[0].w + list[1].w + list[2].w + list[3].w;
+                    if (total <= 0) continue;
+                    newWeights[v] = UnityReflect.MakeBoneWeight(list[0].i, list[0].w / total, list[1].i, list[1].w / total, list[2].i, list[2].w / total, list[3].i, list[3].w / total);
+                }
+                built.Also.Add(new Built { Smr = smr, Mesh = mesh, OrigBones = bones, OrigBind = bind, OrigWeights = weights });
+                Compat.SetBones(smr, newBones.ToArray());
+                UnityReflect.SetArray(mesh, "bindposes", newBind.ToArray());
+                UnityReflect.SetArray(mesh, "boneWeights", newWeights);
+                Features.Body.InvalidateSkin(mesh.GetInstanceID());
+                items++;
+            }
+            return items;
         }
 
         /// <summary>
@@ -851,6 +981,7 @@ namespace VRoidPlus
 
         private void Undo(Built b)
         {
+            for (int i = b.Also.Count - 1; i >= 0; i--) Undo(b.Also[i]);
             try
             {
                 if (b.Smr != null && b.OrigBones != null) Compat.SetBones(b.Smr, b.OrigBones);
@@ -860,7 +991,7 @@ namespace VRoidPlus
             }
             catch (Exception e) { Plugin.Logger.LogWarning("Cloth physics undo: " + e.Message); }
             foreach (var go in b.Created) if (go != null) UnityEngine.Object.Destroy(go);
-            if (b.Smr != null) Status.Remove(KeyOf(b.Smr));
+            if (b.Smr != null && b.Signature != null) Status.Remove(KeyOf(b.Smr));
         }
     }
 }

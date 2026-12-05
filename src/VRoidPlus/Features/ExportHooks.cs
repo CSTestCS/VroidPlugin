@@ -172,7 +172,7 @@ namespace VRoidPlus
                 if (DateTime.UtcNow > _armedUntil) return;
                 Safe.Run("Export written", Features.Cloth.ExportWritten);
                 var spec = Features.Colliders.ExportSpec();
-                if (ClothPhysics.ChainRoots.Count == 0 && spec.CatBones.Count == 0 && Features.Jiggle.Roots.Count == 0) return;
+                if (ClothPhysics.ChainRoots.Count == 0 && spec.CatBones.Count == 0 && Features.Jiggle.Roots.Count == 0 && !Features.Materials.Rules.Any(r => !r.IsEmpty)) return;
                 var bytes = ToManaged(__result);
                 if (GlbSprings.ParseJson(bytes, out _) == null) return;   // not a glTF file
                 bool changed = false;
@@ -196,6 +196,13 @@ namespace VRoidPlus
                 Plugin.Logger.LogInfo($"Export file collisions: {cinfo}");
                 LastExport += "; collisions: " + cinfo;
                 if (withColliders != null) { bytes = withColliders; changed = true; }
+                if (Features.Materials.Rules.Any(r => !r.IsEmpty))
+                {
+                    var withMats = GlbMaterials.Apply(bytes, Features.Materials.Rules, MaterialEdits.ReadMask, out var minfo);
+                    Plugin.Logger.LogInfo("Export file materials: " + minfo);
+                    LastExport += "; materials: " + minfo;
+                    if (withMats != null) { bytes = withMats; changed = true; }
+                }
                 if (changed) __result = ToIl2Cpp(bytes);
             }
             catch (Exception e) { Plugin.Logger.LogError("Export file hook: " + e); }
