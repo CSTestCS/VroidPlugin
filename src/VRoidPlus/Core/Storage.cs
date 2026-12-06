@@ -81,6 +81,8 @@ namespace VRoidPlus
         public bool ShowBulges = false;
         public bool ShowSeams = false;
         public bool ShowDiagnosticsBanner = true;
+        /// <summary>Testing aid: the plugin leaves exported files and VRoid Hub uploads exactly as VRoid makes them.</summary>
+        public bool ExportPassThrough = false;
         public bool FbxLoop = true;
         public bool FbxApplyRootMotion = false;
         /// <summary>Leave the head to photo mode (e.g. looking at the camera) while the body plays the FBX.</summary>

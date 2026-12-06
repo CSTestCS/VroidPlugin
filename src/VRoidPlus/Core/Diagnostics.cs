@@ -101,6 +101,8 @@ namespace VRoidPlus
                     if (File.Exists(prev)) CopyShared(prev, Path.Combine(dir, "Player-prev.log"));
                 }
                 else notes.AppendLine("Player.log: not found");
+                // The exact file VRoid last sent to VRoid Hub (so it can be checked).
+                if (File.Exists(UploadCheck.UploadFile)) File.Copy(UploadCheck.UploadFile, Path.Combine(dir, "last-upload.vrm"), true);
                 foreach (var f in new[] { "settings.json", "mapping.json", "hair-anchors.json", "accessory-anchors.json" })
                     if (File.Exists(Path.Combine(Plugin.DataDir, f))) File.Copy(Path.Combine(Plugin.DataDir, f), Path.Combine(dir, f), true);
             });
@@ -151,6 +153,15 @@ namespace VRoidPlus
                     sb.AppendLine($"  {PathOf(a.transform)}  human={a.isHuman} enabled={a.enabled} active={a.gameObject.activeInHierarchy} avatar={N(P(a, "avatar"))} smr={a.GetComponentsInChildren<SkinnedMeshRenderer>(true).Length} head={(a.isHuman && a.GetBoneTransform(HumanBodyBones.Head) != null ? PathOf(a.GetBoneTransform(HumanBodyBones.Head)) : "-")}"));
             }
             sb.AppendLine($"Chosen avatar: {(Avatar.Animator != null ? PathOf(Avatar.Animator.transform) : "NONE")}, bones {Avatar.AllBones.Count}, humanoid {Avatar.HumanoidBones.Count}");
+            sb.AppendLine();
+            sb.AppendLine("== Upload check (VRoid Hub)");
+            sb.AppendLine("  pass-through (plugin leaves exports/uploads alone): " + (Settings.Current.ExportPassThrough ? "ON" : "off"));
+            sb.AppendLine("  export hooks: " + ExportHooks.Info);
+            sb.AppendLine("  upload hooks: " + UploadCheck.Hooks);
+            sb.AppendLine("  last export: " + ExportHooks.LastExport);
+            sb.AppendLine("  last uploaded file: " + UploadCheck.LastFileReport);
+            sb.AppendLine("  steps seen:");
+            sb.AppendLine(UploadCheck.Log);
             sb.AppendLine();
             sb.AppendLine("== Body sliders");
             sb.AppendLine("  " + Features.Body.LastInfo);

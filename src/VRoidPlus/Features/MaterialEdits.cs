@@ -170,7 +170,7 @@ namespace VRoidPlus
         public void TagForExport(GameObject root)
         {
             RestoreNames();
-            if (root == null) return;
+            if (root == null || Settings.Current.ExportPassThrough) return;
             foreach (var (m, key, _) in Keyed(root))
             {
                 int hash = key.LastIndexOf('#');

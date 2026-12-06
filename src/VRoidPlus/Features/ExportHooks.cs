@@ -23,6 +23,14 @@ namespace VRoidPlus
     {
         public static string Info = "not installed yet";
         public static string LastExport = "no export yet";
+        /// <summary>SHA-1 of the last file the plugin edited (to tell whether an upload sent it).</summary>
+        public static string LastOutputHash;
+
+        public static string Hash(byte[] b)
+        {
+            using var sha = System.Security.Cryptography.SHA1.Create();
+            return string.Concat(sha.ComputeHash(b).Select(x => x.ToString("x2")));
+        }
         private static bool _tried;
 
         public static void Install()
@@ -74,6 +82,7 @@ namespace VRoidPlus
             Hook("VRoidStudio.Exporter.VRoidStudioExportUtil", "ExportAsVRM0", m => TakesGo(m, "targetGameObject"), nameof(ExportStartPrefix), null, "export start (0.x)");
             Hook("VRoidStudio.Exporter.VRoidStudioExportUtil", "ExportAsVRM1", m => TakesGo(m, "targetGameObject"), nameof(ExportStartPrefix), null, "export start (1.0)");
 #if IL2CPP
+            UploadCheck.Install(harmony);
             // The file: the 0.x file as it's written, and the 1.0 file the conversion produces.
             Hook("UniGLTF.ExportingGltfData", "ToGlbBytes", m => m.GetParameters().Length == 0, null, nameof(BytesPostfix), "file write");
             Hook("UniVRM10.MigrationVrm", "Migrate", m => m.IsStatic && m.ReturnType == typeof(Il2CppStructArray<byte>), null, nameof(MigratePostfix), "1.0 conversion");
@@ -85,12 +94,14 @@ namespace VRoidPlus
         private static void EnterExportPrefix()
         {
             Plugin.Logger.LogInfo("VRoid: export/upload screen opening");
+            UploadCheck.Note("export/upload screen opening");
             Safe.Run("Export screen open", () => { Features.Cloth.EnterExportScreen(); Features.Colliders.Hold(true); });
         }
 
         private static void LeaveExportPrefix()
         {
             Plugin.Logger.LogInfo("VRoid: export/upload screen closing");
+            UploadCheck.Note("export/upload screen closing");
             Safe.Run("Export screen close", () => { Features.Cloth.LeaveExportScreen(); Features.Colliders.Hold(false); Features.Materials.RestoreNames(); });
         }
 
@@ -110,6 +121,8 @@ namespace VRoidPlus
         private static void ExportStartPrefix(GameObject targetGameObject)
         {
             if (targetGameObject == null) return;
+            UploadCheck.Note($"export starts from '{targetGameObject.name}'{(Settings.Current.ExportPassThrough ? " - pass-through: left alone" : "")}");
+            if (Settings.Current.ExportPassThrough) return;
             Safe.Run("Export start", () =>
             {
                 var r = Features.Cloth.BuildForExportStart(targetGameObject);
@@ -141,6 +154,8 @@ namespace VRoidPlus
                 var n = root.name;
                 bool internalCopy = n.StartsWith("PreviewModelOrigin", StringComparison.Ordinal) || n.StartsWith("CurrentModelOrigin", StringComparison.Ordinal) ||
                                     n.StartsWith("PhotoBoothModel", StringComparison.Ordinal) || n.StartsWith("MeshReductionReference", StringComparison.Ordinal);
+                UploadCheck.Note($"VRoid reads model '{n}' ({(internalCopy ? "VRoid's own copy: left alone" : Settings.Current.ExportPassThrough ? "export - pass-through: left alone" : "export: plugin changes applied")})");
+                if (Settings.Current.ExportPassThrough) return;
                 if (!internalCopy) _armedUntil = DateTime.UtcNow.AddSeconds(30);
                 if (internalCopy) return;
                 // Shape first (the clothing chains change skin weights, the shape is made with VRoid's weights).
@@ -150,6 +165,7 @@ namespace VRoidPlus
                 string cloth = "";
                 Safe.Run("Export clothing physics", () => cloth = Features.Cloth.BuildForExport(root));
                 LastExport = $"{DateTime.Now:HH:mm:ss} '{root.name}': {Features.Body.ExportInfo}; {cloth}";
+                UploadCheck.Note("model changes: " + LastExport);
                 Plugin.Logger.LogInfo("Export: " + cloth);
             }
             catch (Exception e) { Plugin.Logger.LogError("Export prefix: " + e); }
@@ -171,7 +187,7 @@ namespace VRoidPlus
             {
                 if (__result == null) return;
                 // Not during a real export (VRoid also writes VRM data for its own use): leave it alone.
-                if (DateTime.UtcNow > _armedUntil) return;
+                if (Settings.Current.ExportPassThrough || DateTime.UtcNow > _armedUntil) return;
                 Safe.Run("Export written", Features.Cloth.ExportWritten);
                 Safe.Run("Export material names back", Features.Materials.RestoreNames);
                 var spec = Features.Colliders.ExportSpec();
@@ -227,7 +243,8 @@ namespace VRoidPlus
                     LastExport += "; materials: " + minfo;
                     if (withMats != null) { bytes = withMats; changed = true; }
                 }
-                if (changed) __result = ToIl2Cpp(bytes);
+                if (changed) { __result = ToIl2Cpp(bytes); LastOutputHash = Hash(bytes); }
+                UploadCheck.Note($"file written ({bytes.Length / 1024} KB): {(changed ? "plugin edited it" : "plugin left it as it was")}");
             }
             catch (Exception e) { Plugin.Logger.LogError("Export file hook: " + e); }
         }
@@ -235,7 +252,7 @@ namespace VRoidPlus
         // An IL2CPP array is a header of 4 pointers (class, monitor, bounds, length) followed by the elements.
         private static IntPtr Data(Il2CppStructArray<byte> a) => IntPtr.Add(a.Pointer, 4 * IntPtr.Size);
 
-        private static byte[] ToManaged(Il2CppStructArray<byte> a)
+        internal static byte[] ToManaged(Il2CppStructArray<byte> a)
         {
             var bytes = new byte[a.Length];
             Marshal.Copy(Data(a), bytes, 0, bytes.Length);

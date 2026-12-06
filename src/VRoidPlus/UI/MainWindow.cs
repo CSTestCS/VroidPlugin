@@ -840,6 +840,13 @@ namespace VRoidPlus
             Ui.EndRow();
             Status(_diagStatus);
 
+            Header("Upload check");
+            Text("If an export or a VRoid Hub upload fails, the diagnostics now say what happened: every step VRoid took, what the plugin changed, the file VRoid sent (checked, and included in the ZIP) and VRoid Hub's reply. Try the upload, then press Save diagnostics.");
+            var pass = Ui.Toggle(Settings.Current.ExportPassThrough, "Leave exports and uploads untouched (test: does it work without the plugin's changes?)");
+            if (pass != Settings.Current.ExportPassThrough) { Settings.Current.ExportPassThrough = pass; Settings.Save(); }
+            if (Settings.Current.ExportPassThrough) Hint("    ON: exports and uploads get no body shape, physics, collisions or material changes from the plugin. Turn it off again afterwards.");
+            Hint("    Last uploaded file: " + UploadCheck.LastFileReport.Split('\n')[0]);
+
             Header("Shortcut");
             Ui.BeginRow(_recordingKey ? 0 : 146);
             Ui.Label("Open/close: " + (_recordingKey ? "press the new keys... (Esc cancels)" : Settings.Current.ToggleKey), Ui.Wrap);
