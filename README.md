@@ -119,12 +119,14 @@ Opacity, Glow and Shine can each have a **mask**: a PNG laid out like the materi
 
 ### Upload check (Setup tab)
 
+VRoid 2.17 uploads to VRoid Hub from its own screen, which shows photo mode inside it. While that screen is open, the plugin's clothing physics, jiggle and fitted collisions stay off VRoid's model, as on the export screen. The uploaded file still gets them unless pass-through is on.
+
 If an export or a VRoid Hub upload fails, try it once more and then press **Save diagnostics**. The ZIP's `status.txt` has an *Upload check* section:
 - every export/upload step VRoid took and what the plugin changed at each one;
 - VRoid Hub's reply when a request fails (HTTP status and the server's own error message);
 - a check of the exact file VRoid sent: GLB structure, buffers, bone tree, duplicate bone names, springs, colliders and constraints, plus a list of what the plugin added.
 
-The file itself is included as `last-upload.vrm`. **Leave exports and uploads untouched** makes the plugin keep out of exports and uploads entirely (no body shape, physics, collisions or material changes), for a quick test of whether the plugin is involved at all.
+VRoid's own error message, if it shows one, is recorded word for word. The file itself is included as `last-upload.vrm`. **Leave exports and uploads untouched** makes the plugin keep out of exports and uploads entirely (no body shape, physics, collisions or material changes), for a quick test of whether the plugin is involved at all.
 
 ## Mapping (Face Sets and Hair Merge)
 

@@ -113,8 +113,24 @@ namespace VRoidPlus
 
         private static void EnterPhotoPostfix()
         {
-            Plugin.Logger.LogInfo("VRoid: photo mode opened");
+            Plugin.Logger.LogInfo("VRoid: photo mode opened" + (InUploadScreen ? " (inside the VRoid Hub upload screen: plugin physics stay off)" : ""));
+            if (InUploadScreen) { UploadCheck.Note("photo mode opened inside the upload screen: plugin physics kept off the model"); Safe.Run("Upload screen photo mode", () => { Features.Cloth.EnterExportScreen(); Features.Colliders.Hold(true); }); return; }
             Safe.Run("Photo mode open", () => { Features.Cloth.EnterPhotoMode(); Features.Colliders.Hold(false); });
+        }
+
+        /// <summary>
+        /// VRoid 2.17 uploads to VRoid Hub from its own screen, which shows photo mode inside it (the old
+        /// photo mode upload hooks don't fire). While it's open the plugin's clothing physics, jiggle and fitted
+        /// collisions stay off VRoid's model, as on the export screen; an upload still gets them in its file.
+        /// </summary>
+        public static bool InUploadScreen;
+
+        public static void UploadScreen(bool open)
+        {
+            InUploadScreen = open;
+            Plugin.Logger.LogInfo("VRoid: VRoid Hub upload screen " + (open ? "opening" : "closing"));
+            if (open) Safe.Run("Upload screen open", () => { Features.Cloth.EnterExportScreen(); Features.Colliders.Hold(true); });
+            else Safe.Run("Upload screen close", () => { Features.Cloth.LeaveExportScreen(); Features.Colliders.Hold(false); Features.Materials.RestoreNames(); });
         }
 
         // VRoidStudioExportUtil.ExportAsVRM0/1(viewModel, GameObject targetGameObject, ...): photo mode's model.

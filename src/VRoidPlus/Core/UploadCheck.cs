@@ -51,8 +51,19 @@ namespace VRoidPlus
                 catch (Exception e) { notes.Add($"{label} failed: {e.Message}"); Plugin.Logger.LogError($"Upload check {label}: {e}"); }
             }
             Methods("Pixiv.VroidSdk.Api.UploadApi", new[] { "PostCharacterModelsVersions", "PostCharacterModels", "PostCharactersModels", "PutCharacterModels" }, nameof(UploadCallPrefix), null, "upload API");
-            Methods("Pixiv.VroidSdk.Api.DataModel.ApiErrorFormat", new[] { "set_code", "set_message" }, null, nameof(ApiErrorPostfix), "Hub error");
             Methods("VRoid.Studio.HubUploadScreen.ViewModel", new[] { "OnScreenActivate", "OnScreenDeactivate", "GoBack" }, nameof(ScreenPrefix), null, "upload screen");
+            Methods("VRoidStudio.PhotoBooth.Upload.HubCharacterModelSettingsDialog.ViewModel.HubCharacterModelSettingsDialogViewModel", new[] { "ExportVRM0Logic", "ExportVRM1Logic", "Cancel" }, nameof(StepPrefix), null, "upload settings");
+            Methods("VRoidStudio.PhotoBooth.Upload.HubUploadTypeSelectionDialog.ViewModel.HubUploadTypeSelectionDialogViewModel", new[] { "Ok" }, nameof(StepPrefix), null, "upload type");
+            // Whatever error message VRoid shows (its error dialog), word for word.
+            try
+            {
+                var t = ReflectionPath.FindType("VRoid.Studio.Dialog.ViewModel.ErrorDialogViewModel");
+                var cs = t?.GetConstructors(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                    .Where(c => c.GetParameters().Any(p => p.Name == "content")).ToList() ?? new List<ConstructorInfo>();
+                foreach (var c in cs) harmony.Patch(c, postfix: H(nameof(ErrorDialogPostfix)));
+                notes.Add(cs.Count > 0 ? "error dialog on" : "error dialog not found");
+            }
+            catch (Exception e) { notes.Add("error dialog failed: " + e.Message); Plugin.Logger.LogError("Upload check error dialog: " + e); }
             try
             {
                 var t = ReflectionPath.FindType("Pixiv.VroidSdk.Networking.HttpRequestFailedException");
@@ -68,7 +79,24 @@ namespace VRoidPlus
 
         private static void ScreenPrefix(MethodBase __originalMethod)
         {
-            try { Note("VRoid Hub upload screen: " + __originalMethod?.Name); } catch { }
+            try
+            {
+                var m = __originalMethod?.Name;
+                Note("VRoid Hub upload screen: " + m);
+                if (m == "OnScreenActivate") ExportHooks.UploadScreen(true);
+                else if (m == "OnScreenDeactivate") ExportHooks.UploadScreen(false);
+            }
+            catch { }
+        }
+
+        private static void StepPrefix(MethodBase __originalMethod)
+        {
+            try { Note($"upload dialog: {__originalMethod?.DeclaringType?.Name}.{__originalMethod?.Name}"); } catch { }
+        }
+
+        private static void ErrorDialogPostfix(string title, string content)
+        {
+            try { Note($"VRoid showed an error: '{Cut(title, 200)}': {Cut(content, 1500)}"); } catch { }
         }
 
         private static void UploadCallPrefix(MethodBase __originalMethod, object requestParams)
@@ -94,11 +122,6 @@ namespace VRoidPlus
 #endif
             }
             catch (Exception e) { Plugin.Logger.LogWarning("Upload check (call): " + e.Message); }
-        }
-
-        private static void ApiErrorPostfix(MethodBase __originalMethod, string value)
-        {
-            try { Note($"VRoid Hub error {(__originalMethod?.Name == "set_code" ? "code" : "message")}: {Cut(value, 600)}"); } catch { }
         }
 
         private static void HttpFailedPostfix(object response)
