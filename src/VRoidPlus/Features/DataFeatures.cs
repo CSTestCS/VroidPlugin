@@ -199,6 +199,7 @@ namespace VRoidPlus
         public static readonly BodyColliders Colliders = new();
         public static readonly SeamSquish Seams = new();
         public static readonly FootSwap Feet = new();
+        public static readonly ShapeKeys ShapeKeys = new();
 
         public static void Update()
         {

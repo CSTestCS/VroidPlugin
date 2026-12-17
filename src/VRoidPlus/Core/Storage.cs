@@ -83,6 +83,8 @@ namespace VRoidPlus
         public bool ShowDiagnosticsBanner = true;
         /// <summary>Testing aid: the plugin leaves exported files and VRoid Hub uploads exactly as VRoid makes them.</summary>
         public bool ExportPassThrough = false;
+        /// <summary>Exports keep the clothing's shape keys (added back onto VRoid's merged meshes).</summary>
+        public bool ExportClothingShapeKeys = false;
         public bool FbxLoop = true;
         public bool FbxApplyRootMotion = false;
         /// <summary>Leave the head to photo mode (e.g. looking at the camera) while the body plays the FBX.</summary>

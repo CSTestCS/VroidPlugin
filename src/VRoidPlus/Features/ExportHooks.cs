@@ -178,6 +178,7 @@ namespace VRoidPlus
                 Safe.Run("Export feet", () => Features.Feet.ApplyTo(root));   // before the reshape, so the toe foot gets it too
                 Safe.Run("Export reshape", () => Features.Body.ReshapeForExport(root));
                 Safe.Run("Export material names", () => Features.Materials.TagForExport(root));
+                Safe.Run("Export shape keys", () => Features.ShapeKeys.ApplyToExport(root));
                 string cloth = "";
                 Safe.Run("Export clothing physics", () => cloth = Features.Cloth.BuildForExport(root));
                 LastExport = $"{DateTime.Now:HH:mm:ss} '{root.name}': {Features.Body.ExportInfo}; {cloth}";
@@ -206,6 +207,15 @@ namespace VRoidPlus
                 if (Settings.Current.ExportPassThrough || DateTime.UtcNow > _armedUntil) return;
                 Safe.Run("Export written", Features.Cloth.ExportWritten);
                 Safe.Run("Export material names back", Features.Materials.RestoreNames);
+                if (Features.ShapeKeys.Added.Count > 0)
+                {
+                    var written = ToManaged(__result);
+                    Safe.Run("Export shape keys check", () =>
+                    {
+                        var r = Features.ShapeKeys.CheckFile(written);
+                        if (r != null) { UploadCheck.Note("clothing shape keys: " + r); Plugin.Logger.LogInfo("Export file shape keys: " + r); }
+                    });
+                }
                 var spec = Features.Colliders.ExportSpec();
                 if (ClothPhysics.ChainRoots.Count == 0 && spec.CatBones.Count == 0 && Features.Jiggle.Roots.Count == 0 && Features.Jiggle.Twists.Count == 0 && !Features.Materials.Rules.Any(r => !r.IsEmpty)) return;
                 var bytes = ToManaged(__result);

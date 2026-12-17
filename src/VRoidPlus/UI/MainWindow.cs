@@ -828,6 +828,7 @@ namespace VRoidPlus
         private List<string> _candidates;
         private string _setupStatus;
         private bool _recordingKey;
+        private string _shapeStatus;
 
         private void DrawSetup()
         {
@@ -846,6 +847,25 @@ namespace VRoidPlus
             if (pass != Settings.Current.ExportPassThrough) { Settings.Current.ExportPassThrough = pass; Settings.Save(); }
             if (Settings.Current.ExportPassThrough) Hint("    ON: exports and uploads get no body shape, physics, collisions or material changes from the plugin. Turn it off again afterwards.");
             Hint("    Last uploaded file: " + UploadCheck.LastFileReport.Split('\n')[0]);
+
+            Header("Clothing shape keys");
+            Text("VRoid's clothing has shape keys (sleeve length, skirt flare and so on), but VRoid merges the clothing when it exports and keeps only the shape they're set to.");
+            Ui.BeginRow(0);
+            if (Ui.Button("Scan clothing shape keys", 200))
+            {
+                try { var p = Features.ShapeKeys.Scan(); _shapeStatus = p != null ? "Saved: " + p : Features.ShapeKeys.ScanInfo; }
+                catch (Exception e) { _shapeStatus = "Scan failed: " + e.Message; Plugin.Logger.LogError("Shape key scan: " + e); }
+            }
+            Ui.EndRow();
+            Hint("    Writes every clothing mesh's shape keys (names, current values, and each vertex's offset and position) to a JSON file, so other tools can add them to an exported .vrm by matching vertex positions.");
+            if (!string.IsNullOrEmpty(_shapeStatus)) Status(_shapeStatus);
+            var keep = Ui.Toggle(Settings.Current.ExportClothingShapeKeys, "Keep clothing shape keys in exports and uploads");
+            if (keep != Settings.Current.ExportClothingShapeKeys) { Settings.Current.ExportClothingShapeKeys = keep; Settings.Save(); }
+            if (Settings.Current.ExportClothingShapeKeys)
+            {
+                Hint("    The exported .vrm gets the clothing's shape keys as blend shapes. At 0 the model looks as you exported it; turning a key up moves the clothing from there. Keys whose name is used by more than one clothing item get the item's mesh name in front.");
+                Hint("    Last export: " + Features.ShapeKeys.ExportInfo);
+            }
 
             Header("Shortcut");
             Ui.BeginRow(_recordingKey ? 0 : 146);
