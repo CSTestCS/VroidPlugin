@@ -159,6 +159,7 @@ namespace VRoidPlus
             sb.AppendLine("  export hooks: " + ExportHooks.Info);
             sb.AppendLine("  upload hooks: " + UploadCheck.Hooks);
             sb.AppendLine("  last export: " + ExportHooks.LastExport);
+            sb.AppendLine("  clothing shape keys: keep in exports " + (Settings.Current.ExportClothingShapeKeys ? "ON" : "off") + "; last export: " + Features.ShapeKeys.ExportInfo + "; last scan: " + Features.ShapeKeys.ScanInfo);
             sb.AppendLine("  last uploaded file: " + UploadCheck.LastFileReport);
             sb.AppendLine("  steps seen:");
             sb.AppendLine(UploadCheck.Log);

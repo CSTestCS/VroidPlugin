@@ -117,6 +117,13 @@ Opacity, Glow and Shine can each have a **mask**: a PNG laid out like the materi
 
 ---
 
+### Clothing shape keys (Setup tab)
+
+VRoid's clothing meshes have shape keys (sleeve length, skirt flare and so on), but VRoid merges the clothing when it exports and keeps only the shape they're set to.
+
+- **Scan clothing shape keys** writes every clothing mesh's shape keys to `BepInEx/config/VRoidPlus/shapekeys/<model>-shapekeys-<time>.json`. For each mesh it lists the vertex positions as exported, and for each key its name, current value and each moved vertex's offset (sparse, per frame). Coordinates are metres in the model's root space with Unity's axes, so another tool can find the same vertices in an exported `.vrm` by position. In a VRM 1.0 file that's (-x, y, z).
+- **Keep clothing shape keys in exports and uploads**: before VRoid writes the file, each merged export mesh gets the shape keys of the clothing its vertices came from (matched by position), so the `.vrm` has them as blend shapes (glTF morph targets). At 0 the model looks as exported; turning a key up moves the clothing from there. A name used by more than one clothing item gets the item's mesh name in front. After each export, the Setup tab and the diagnostics say how many of the keys actually made it into the file, in case VRoid's exporter drops some.
+
 ### Upload check (Setup tab)
 
 VRoid 2.17 uploads to VRoid Hub from its own screen, which shows photo mode inside it. While that screen is open, the plugin's clothing physics, jiggle and fitted collisions stay off VRoid's model, as on the export screen. The uploaded file still gets them unless pass-through is on.
